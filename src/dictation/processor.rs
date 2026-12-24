@@ -1545,6 +1545,118 @@ mod tests {
         assert!(transforms.transformations.is_empty());
     }
 
+    /// The direct OpenRouter cleanup path is backend-gated: it survives a
+    /// managed OpenCode lock only while Labs › Remote dictation is on, and a
+    /// managed Labs lock turns the lab off and with it the direct target.
+    #[test]
+    fn managed_opencode_lock_keeps_direct_cleanup_only_while_the_lab_is_on() {
+        use crate::app_settings::LabsSettings;
+        use crate::policy::{Lock, Policy};
+
+        /// Puts the process-wide Labs switches back to the defaults when the
+        /// test finishes, even if an assertion fails.
+        struct RestoreLabs;
+        impl Drop for RestoreLabs {
+            fn drop(&mut self) {
+                crate::labs::apply(&LabsSettings::default());
+            }
+        }
+        let _restore = RestoreLabs;
+
+        /// Turns the process-wide Remote dictation switch on under the
+        /// current policy and puts the defaults back when it drops.
+        struct LabOn;
+        impl LabOn {
+            fn install() -> Self {
+                crate::labs::apply(&LabsSettings {
+                    remote_dictation: true,
+                    ..LabsSettings::default()
+                });
+                Self
+            }
+        }
+        impl Drop for LabOn {
+            fn drop(&mut self) {
+                crate::labs::apply(&LabsSettings::default());
+            }
+        }
+
+        let settings = PostProcessingSettings {
+            enabled: true,
+            cleanup_byok: true,
+            cleanup_model: "qwen/qwen3.8-flash".into(),
+            ..PostProcessingSettings::default()
+        };
+        let build = |policy| {
+            Profile::configured_under(
+                "Mode",
+                ReplacementSet::default(),
+                Vec::new(),
+                &settings,
+                policy,
+            )
+        };
+
+        // Lab on, no lock: the mode rewrites and the direct cleanup target is
+        // the owner's OpenRouter model.
+        {
+            let _open = Policy::forced_for_test(Policy::default());
+            let _lab = LabOn::install();
+            assert!(
+                crate::labs::remote_dictation(),
+                "the test turned the lab on"
+            );
+            let profile = build(Policy::default());
+            assert!(profile.rewrites());
+            let target = super::byok::target(&profile).expect("direct cleanup target is on");
+            assert_eq!(target.model().provider, super::byok::OPENROUTER_SLOT);
+            assert_eq!(target.model().id, "qwen/qwen3.8-flash");
+
+            // The managed OpenCode lock leaves this direct path running.
+            let locked = build(Policy::default().with(Lock::OpenCodeProcessing));
+            assert!(locked.rewrites(), "BYOK cleanup survives the OpenCode lock");
+            assert!(
+                super::byok::target(&locked).is_some(),
+                "the OpenRouter target stays on under the OpenCode lock"
+            );
+        }
+
+        // Lab off: no direct cleanup target, and the OpenCode lock still drops
+        // the rewrite that would have gone to OpenCode.
+        {
+            let _open = Policy::forced_for_test(Policy::default());
+            assert!(
+                !crate::labs::remote_dictation(),
+                "the lab is off by default"
+            );
+            let profile = build(Policy::default());
+            assert!(profile.rewrites());
+            assert!(super::byok::target(&profile).is_none());
+            let locked = build(Policy::default().with(Lock::OpenCodeProcessing));
+            assert!(!locked.rewrites());
+            assert!(super::byok::target(&locked).is_none());
+        }
+
+        // A managed Labs lock keeps the lab off even when its switch is on,
+        // so the direct cleanup target is gone.
+        {
+            let _labs_locked = Policy::forced_for_test(Policy::default().with(Lock::Labs));
+            crate::labs::apply(&LabsSettings {
+                remote_dictation: true,
+                ..LabsSettings::default()
+            });
+            assert!(
+                !crate::labs::remote_dictation(),
+                "a managed Labs lock turns the lab off"
+            );
+            let profile = build(Policy::default().with(Lock::Labs));
+            assert!(
+                super::byok::target(&profile).is_none(),
+                "the managed Labs lock turns the direct cleanup path off"
+            );
+        }
+    }
+
     fn context(application: &str, url: Option<&str>) -> ContextSnapshot {
         ContextSnapshot {
             transcription_model: None,
