@@ -865,4 +865,32 @@ mod tests {
         assert!(wire.contains(&image_b64), "image base64 missing");
         assert!(wire.contains("Transcribe the audio."), "{wire}");
     }
+
+    #[test]
+    #[ignore = "live OpenRouter smoke; set OPENROUTER_API_KEY"]
+    fn live_openrouter_mai_transcribe_2_5() {
+        let api_key = std::env::var("OPENROUTER_API_KEY")
+            .expect("OPENROUTER_API_KEY must be set for the live smoke test");
+        assert!(!api_key.trim().is_empty(), "OPENROUTER_API_KEY is empty");
+        let wav = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/vocabulary/audio/term-argon-1.wav"
+        ))
+        .unwrap();
+        let mut call = base_call(
+            CustomProtocol::OpenaiTranscriptions,
+            "https://openrouter.ai/api/v1".into(),
+        );
+        call.model_id = "microsoft/mai-transcribe-2.5".into();
+        call.wav = wav;
+        let secrets = test_secrets(api_key.trim(), BTreeMap::new());
+        let text = transcribe(call, &secrets, Arc::new(AtomicBool::new(false)))
+            .unwrap_or_else(|error| panic!("live OpenRouter transcription failed: {error}"));
+        let lower = text.to_ascii_lowercase();
+        assert!(lower.contains("argon"), "unexpected transcript: {lower}");
+        assert!(
+            lower.contains("review") && lower.contains("implementation"),
+            "unexpected transcript: {lower}"
+        );
+    }
 }

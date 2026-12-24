@@ -12,32 +12,34 @@ use super::{FIELD_WIDTH, Selection, mode, update_mode};
 use crate::desktop::i18n::tr;
 
 /// The provider rows shown while the lab is on and this mode rewrites.
-pub(super) fn rows(ui: &Ui, p: Paint, selection: Selection) -> Vec<El> {
+pub(super) fn rows(ui: &Ui, p: Paint, selection: Selection, show_provider: bool) -> Vec<El> {
     let Some(saved) = mode(&ui.settings, selection) else {
         return Vec::new();
     };
     let byok = saved.post_processing.cleanup_byok;
-    let provider = setting_row(
-        p,
-        "cleanup-provider",
-        tr("Cleanup provider"),
-        Some(tr(
-            "Where the rewrite runs. OpenRouter uses the key saved in Remote dictation.",
-        )),
-        segmented(
+    let mut rows = Vec::new();
+    if show_provider {
+        rows.push(setting_row(
             p,
-            "cleanup-provider-choice",
+            "cleanup-provider",
             tr("Cleanup provider"),
-            &["OpenCode", "OpenRouter"],
-            usize::from(byok),
-            move |ui, index| {
-                update_mode(ui, |mode| {
-                    mode.post_processing.cleanup_byok = index == 1;
-                });
-            },
-        ),
-    );
-    let mut rows = vec![provider];
+            Some(tr(
+                "Where the rewrite runs. OpenRouter uses the key saved in Remote dictation.",
+            )),
+            segmented(
+                p,
+                "cleanup-provider-choice",
+                tr("Cleanup provider"),
+                &["OpenCode", "OpenRouter"],
+                usize::from(byok),
+                move |ui, index| {
+                    update_mode(ui, |mode| {
+                        mode.post_processing.cleanup_byok = index == 1;
+                    });
+                },
+            ),
+        ));
+    }
     if byok {
         rows.push(setting_row(
             p,

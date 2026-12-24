@@ -516,4 +516,72 @@ mod tests {
         assert!(error.contains("Cleanup request failed"), "{error}");
         let _ = server.join();
     }
+
+    struct TempSupportDir {
+        previous: Option<std::ffi::OsString>,
+        path: std::path::PathBuf,
+    }
+
+    impl TempSupportDir {
+        fn install() -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path =
+                std::env::temp_dir().join(format!("hex-byok-live-{}-{nonce}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            let previous = std::env::var_os("HEX_APPLICATION_SUPPORT_DIR");
+            // This ignored live test runs alone; the guard restores the value
+            // even if an assertion fails.
+            unsafe { std::env::set_var("HEX_APPLICATION_SUPPORT_DIR", &path) };
+            Self { previous, path }
+        }
+    }
+
+    impl Drop for TempSupportDir {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.previous {
+                    Some(value) => std::env::set_var("HEX_APPLICATION_SUPPORT_DIR", value),
+                    None => std::env::remove_var("HEX_APPLICATION_SUPPORT_DIR"),
+                }
+            }
+            let _ = std::fs::remove_file(self.path.join("remote-secrets.json"));
+            let _ = std::fs::remove_dir(&self.path);
+        }
+    }
+
+    #[test]
+    #[ignore = "live OpenRouter smoke; set OPENROUTER_API_KEY"]
+    fn live_openrouter_cleanup_qwen_3_8_flash() {
+        let api_key = std::env::var("OPENROUTER_API_KEY")
+            .expect("OPENROUTER_API_KEY must be set for the live smoke test");
+        assert!(!api_key.trim().is_empty(), "OPENROUTER_API_KEY is empty");
+        let _support = TempSupportDir::install();
+        let key = api_key.trim().to_owned();
+        crate::transcription::remote::secrets::update_shared_secrets(|secrets| {
+            secrets.set_provider(OPENROUTER_SLOT, key, std::collections::BTreeMap::new());
+        })
+        .unwrap();
+
+        let mut profile = Profile::new("Live cleanup", "");
+        profile.cleanup.enabled = true;
+        profile.cleanup.model = "qwen/qwen3.8-flash".into();
+        let target = target_when(&profile, true).expect("BYOK cleanup target is configured");
+        let generated = generate(
+            "Rewrite this dictated sentence with correct punctuation and capitalization only, \
+             and reply with the rewritten sentence only: ask argon to review the implementation",
+            &target,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap_or_else(|error| panic!("live OpenRouter cleanup failed: {error}"));
+        let lower = generated.text.to_ascii_lowercase();
+        assert!(lower.contains("argon"), "unexpected cleanup text: {lower}");
+        assert!(
+            lower.contains("review") && lower.contains("implementation"),
+            "unexpected cleanup text: {lower}"
+        );
+    }
 }

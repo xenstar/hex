@@ -92,6 +92,22 @@ fn compute_binding(
     h.finalize().into()
 }
 
+/// The stable identity hashed into a Ready receipt. Unix uses the package
+/// directory's inode; other platforms hash the bundle manifest file instead
+/// of the directory, whose length and mtime change when the READY file is
+/// created inside it.
+fn binding_metadata(dir: &Path) -> io::Result<fs::Metadata> {
+    #[cfg(unix)]
+    {
+        fs::symlink_metadata(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let name = manifest_name(dir).ok_or_else(|| io::Error::other("not a bundle directory"))?;
+        fs::symlink_metadata(dir.join(name))
+    }
+}
+
 fn legacy_summary_matches(dir: &Path, canonical_dir: &Path) -> bool {
     let summary = dir.join("summary.md");
     let meta = match fs::symlink_metadata(&summary) {
@@ -127,17 +143,18 @@ fn legacy_summary_matches(dir: &Path, canonical_dir: &Path) -> bool {
 }
 
 /// A receipt belongs to the bundle (so deletion needs no index cleanup).
-/// It binds identity, original package inode/path, and completion time.
+/// It binds identity, original package identity/path, and completion time.
 /// Never rewrite an existing receipt.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn mark_ready(dir: &Path, ready_at: u64) -> io::Result<()> {
-    let meta = fs::symlink_metadata(dir)?;
-    if !meta.is_dir() {
+    let dir_meta = fs::symlink_metadata(dir)?;
+    if !dir_meta.is_dir() {
         return Err(io::Error::other("not a package directory"));
     }
     let canonical = dir.canonicalize()?;
     let bundle =
         read_manifest_bounded(dir, MAX_MANIFEST).map_err(|e| io::Error::other(e.to_string()))?;
+    let meta = binding_metadata(dir)?;
     let mut generation = [0; 16];
     getrandom::fill(&mut generation).map_err(|e| io::Error::other(e.to_string()))?;
     let binding = compute_binding(&canonical, &meta, &generation, ready_at, &bundle);
@@ -533,11 +550,12 @@ impl<'a> Scope<'a> {
             return None;
         }
         let bundle = read_manifest_cached(&id.dir)?;
+        let meta = binding_metadata(&id.dir).ok()?;
         match &id.stamp.binding {
             Some(expected) => {
                 let actual = compute_binding(
                     &canonical,
-                    &dir_meta,
+                    &meta,
                     &id.stamp.generation,
                     id.stamp.ready_at,
                     &bundle,
@@ -674,6 +692,58 @@ mod tests {
         // A second Paste Last call hits the root stamp cache and still returns the newest item.
         let second = scope.rows(1, 6_000);
         assert_eq!(second, first);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn copy_dir_all(source: &Path, destination: &Path) -> io::Result<()> {
+        fs::create_dir_all(destination)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            let target = destination.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy_dir_all(&entry.path(), &target)?;
+            } else {
+                fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn copied_or_moved_ready_packages_do_not_resolve() {
+        let root = std::env::temp_dir().join(scrawl_capture::pipeline::make_bundle_id());
+        fs::create_dir_all(&root).unwrap();
+        let original = root.join("original.hexannotation");
+        fs::create_dir_all(&original).unwrap();
+        let mut bundle: ScrawlBundle = serde_json::from_slice(include_bytes!(
+            "../../tests/fixtures/annotations/marked-v1.json"
+        ))
+        .unwrap();
+        bundle.id = "binding-copy-move".into();
+        bundle.contact_sheet = "contact-sheet.png".into();
+        fs::write(original.join("contact-sheet.png"), b"image fixture").unwrap();
+        scrawl_capture::bundle::publish(&original, &bundle).unwrap();
+        mark_ready(&original, 5_000).unwrap();
+
+        let copied = root.join("zz-copied.hexannotation");
+        copy_dir_all(&original, &copied).unwrap();
+        let copied_scope = Scope::new(&root, Some(7));
+        let rows = copied_scope.rows(2, 6_000);
+        assert_eq!(rows.len(), 1, "the copy must not add a second row");
+        assert_eq!(
+            rows[0].0.bundle(),
+            original.as_path(),
+            "the copied package must not outrank or replace the original"
+        );
+
+        let moved = root.join("zz-moved.hexannotation");
+        fs::rename(&original, &moved).unwrap();
+        let moved_scope = Scope::new(&root, Some(7));
+        assert!(
+            moved_scope.rows(2, 6_600).is_empty(),
+            "neither the moved original nor the copy may resolve"
+        );
 
         fs::remove_dir_all(root).unwrap();
     }

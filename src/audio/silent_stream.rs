@@ -58,11 +58,13 @@ mod tests {
     use super::*;
     use crate::audio::{RecoveringAudioInput, RecoveringAudioInputEvent};
 
-    /// An input whose replacement open already answered, so it is open and
-    /// receiving.
-    fn open_input() -> RecoveringAudioInput {
+    /// An input named `device` whose replacement open already answered, so it
+    /// is open and receiving. A unique name keeps the process-wide direct-path
+    /// preference isolated to this test.
+    fn open_input(device: &str) -> RecoveringAudioInput {
         let (mut input, opened) = RecoveringAudioInput::pending_for_test();
-        let (replacement, _samples) = crate::audio::AudioInput::channel_for_test();
+        let (mut replacement, _samples) = crate::audio::AudioInput::channel_for_test();
+        replacement.device_name = device.into();
         opened
             .send((0, Ok(crate::audio::Opened::Input(Box::new(replacement)))))
             .unwrap();
@@ -81,7 +83,7 @@ mod tests {
 
     #[test]
     fn a_warm_silent_stream_reopens_once_unless_released() {
-        let mut input = open_input();
+        let mut input = open_input("Hex silent-stream warm test microphone");
         let device = input.device_name().to_owned();
         let mut linger = MicrophoneLinger::default();
         assert!(!direct_first(&device));
@@ -96,7 +98,7 @@ mod tests {
 
         // Release while idle with the lab off keeps the open stream: no
         // reopen, and it stays open for the next press.
-        let mut released = open_input();
+        let mut released = open_input("Hex silent-stream release test microphone");
         assert!(!reopen_silent_stream(
             &mut released,
             true,
@@ -109,7 +111,7 @@ mod tests {
 
     #[test]
     fn a_lingering_silent_stream_closes_instead_of_reopening() {
-        let mut input = open_input();
+        let mut input = open_input("Hex silent-stream lingering test microphone");
         assert!(input.is_open());
         let device = input.device_name().to_owned();
         let mut linger = MicrophoneLinger::default();

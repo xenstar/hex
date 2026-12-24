@@ -1294,7 +1294,9 @@ fn processing(
     current: &DictationMode,
     layer: &mut Vec<El>,
 ) -> El {
-    if super::platform_settings::opencode_managed() {
+    let managed = super::platform_settings::opencode_managed();
+    let lab = crate::labs::Feature::RemoteDictation.on(&ui.settings);
+    if managed && !lab {
         let row = super::controls::managed_row(
             p,
             "processing-enabled",
@@ -1306,10 +1308,17 @@ fn processing(
         rows.extend(prompt_rewrite::row(ui, p));
         return section(p, "processing", tr("Processing"), rows);
     }
-    let enabled = current.post_processing.enabled;
-    let lab = crate::labs::Feature::RemoteDictation.on(&ui.settings);
-    let byok = lab && current.post_processing.cleanup_byok;
-    let can_toggle = enabled || ui.models.available() || lab;
+    // The narrow OpenCode lock does not block BYOK cleanup. Under it the
+    // editor offers OpenRouter only; enabling rewrite also persists that
+    // provider so the backend and switch agree.
+    let enabled =
+        current.post_processing.enabled && (!managed || current.post_processing.cleanup_byok);
+    let byok = lab && (current.post_processing.cleanup_byok || managed);
+    let can_toggle = if managed {
+        lab
+    } else {
+        enabled || ui.models.available() || lab
+    };
     let rewrite_label = if byok {
         tr("Rewrite with your cleanup model")
     } else {
@@ -1321,8 +1330,16 @@ fn processing(
             let Some(current) = mode(&ui.settings, ui.modes.selected) else {
                 return;
             };
-            let enabled = !current.post_processing.enabled;
-            update_mode(ui, |mode| mode.post_processing.enabled = enabled);
+            let managed = super::platform_settings::opencode_managed();
+            let enabled = current.post_processing.enabled
+                && (!managed || current.post_processing.cleanup_byok);
+            let next = !enabled;
+            update_mode(ui, |mode| {
+                mode.post_processing.enabled = next;
+                if managed && next {
+                    mode.post_processing.cleanup_byok = true;
+                }
+            });
         })
         .build(p.k)
         .key("processing-toggle")
@@ -1349,9 +1366,9 @@ fn processing(
     rows.extend(prompt_rewrite::row(ui, p));
     if enabled {
         if lab {
-            rows.extend(cleanup::rows(ui, p, selection));
+            rows.extend(cleanup::rows(ui, p, selection, !managed));
         }
-        if !byok {
+        if !byok && !managed {
             rows.extend(models::rows(ui, p, Target::Mode(selection), layer));
         }
         rows.extend(short_rewrite::row(ui, p));
@@ -1712,6 +1729,81 @@ mod tests {
         assert!(
             rt.find("cleanup-model-input").is_none(),
             "OpenRouter model field hides"
+        );
+    }
+
+    #[test]
+    fn managed_opencode_lock_keeps_byok_cleanup_reachable_and_consistent() {
+        use crate::policy::{Lock, Policy};
+
+        let _locked = Policy::forced_for_test(Policy::default().with(Lock::OpenCodeProcessing));
+        let settle = |rt: &mut rune::Runtime<Ui>| {
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        let tap = |rt: &mut rune::Runtime<Ui>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(rt);
+        };
+        let chat = |rt: &rune::Runtime<Ui>| {
+            rt.state.settings.dictation_processing.modes[0]
+                .post_processing
+                .clone()
+        };
+        let mut state = Ui::with(settings(), super::super::Service::Fixture(Vec::new()));
+        let (_, apply) = super::super::scenes::SCENES
+            .iter()
+            .find(|(name, _)| *name == "modes")
+            .unwrap();
+        apply(&mut state);
+        let env = rune::Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let text =
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+        let mut rt =
+            super::super::offscreen::runtime(state, super::super::view, (980.0, 2000.0), env, text);
+        settle(&mut rt);
+
+        crate::labs::Feature::RemoteDictation.set(&mut rt.state.settings, true);
+        rt.state.settings.dictation_processing.modes[0]
+            .post_processing
+            .enabled = true;
+        rt.invalidate();
+        settle(&mut rt);
+
+        assert!(
+            rt.find("cleanup-provider").is_none(),
+            "managed OpenCode is not offered as a provider"
+        );
+        assert!(
+            rt.find("opencode-model").is_none(),
+            "managed OpenCode model rows stay hidden"
+        );
+        assert!(
+            rt.find("cleanup-model-input").is_none(),
+            "saved OpenCode state is effectively off under the lock"
+        );
+
+        tap(&mut rt, "processing-toggle");
+        assert!(
+            chat(&rt).enabled && chat(&rt).cleanup_byok,
+            "enabling rewrite selects OpenRouter as well as turning it on"
+        );
+        assert!(
+            rt.find("cleanup-model-input").is_some(),
+            "the OpenRouter cleanup model is editable"
+        );
+        assert!(
+            rt.find("cleanup-provider").is_none(),
+            "the locked OpenCode provider choice stays hidden"
+        );
+        assert!(
+            rt.find("opencode-model").is_none(),
+            "no OpenCode model row appears after enabling"
         );
     }
 }

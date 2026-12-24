@@ -651,6 +651,10 @@ fn pending_final_keeps_an_expired_draft_visible_even_in_a_warm_query_cache() {
     manifest.retention_applies = true;
     manifest.created_at_ms = 1;
     manifest.ended_at_ms = Some(2);
+    manifest.status = MeetingStatus::Interrupted;
+    // Keep shared app settings out of this test: automatic recovery can
+    // make a draft readable. Only the explicit pending marker below may do so.
+    manifest.error = Some("an earlier final pass stopped".into());
     fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let library = Library::new(&root);
     assert!(library.scan().unwrap().meetings.is_empty());

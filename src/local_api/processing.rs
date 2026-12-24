@@ -269,7 +269,20 @@ pub(super) mod tests {
         connection.write_all(request.as_bytes()).unwrap();
         connection.write_all(body).unwrap();
         let mut response = Vec::new();
-        connection.read_to_end(&mut response).unwrap();
+        if let Err(error) = connection.read_to_end(&mut response) {
+            // Windows can reset the connection when the test server rejects a
+            // request without reading its already-sent body. The response may
+            // still have arrived before the reset, so accept that reset as EOF.
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset,
+                "reading test response: {error}"
+            );
+            assert!(
+                !response.is_empty(),
+                "connection reset before any test response arrived"
+            );
+        }
         let response = String::from_utf8(response).unwrap();
         let status = response[9..12].parse().unwrap();
         let body = response.split_once("\r\n\r\n").unwrap().1.to_string();

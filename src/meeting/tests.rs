@@ -340,8 +340,13 @@ fn meeting_lock_reports_liveness_across_file_descriptors() {
 }
 
 fn finished_meeting(name: &str, title: &str) -> (PathBuf, PathBuf) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = format!(
+        "1760000000000-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1000
+    );
     let base = std::env::temp_dir().join(format!("hex-{name}-{}-{}", std::process::id(), now_ms()));
-    let directory = base.join("1760000000000-1");
+    let directory = base.join(&id);
     fs::create_dir_all(&directory).unwrap();
     let export = base.join("2026-10-15 1418 Meeting.md");
     fs::write(
@@ -351,7 +356,7 @@ fn finished_meeting(name: &str, title: &str) -> (PathBuf, PathBuf) {
     .unwrap();
     let manifest: MeetingManifest = serde_json::from_value(serde_json::json!({
         "schema_version": 1,
-        "id": "1760000000000-1",
+        "id": id,
         "title": title,
         "status": "complete",
         "created_at_ms": 1_760_000_000_000_u64,
@@ -752,7 +757,7 @@ fn deleting_trashes_the_markdown_then_the_recording_and_refuses_while_recording(
         Ok(())
     })
     .unwrap();
-    assert_eq!(deleted.id, "1760000000000-1");
+    assert_eq!(deleted.id, directory.file_name().unwrap().to_str().unwrap());
     assert_eq!(deleted.title, "Design sync");
     assert!(deleted.markdown);
     assert_eq!(trashed, [export.clone(), directory.clone()]);

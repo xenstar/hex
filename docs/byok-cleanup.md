@@ -4,6 +4,12 @@ Hex can send a mode's rewrite directly to OpenRouter with the owner's key,
 without a running OpenCode service. The feature is behind **Labs › Remote
 dictation**, which is off by default.
 
+A managed policy that locks OpenCode processing does not block this direct
+OpenRouter path while **Labs › Remote dictation** is on. In that case **Modes**
+offers OpenRouter only, hides the OpenCode model rows, and enabling
+**Processing** selects OpenRouter. A managed Labs lock still turns the lab and
+this path off.
+
 ## Setup
 
 1. Turn on **Labs › Remote dictation**.
