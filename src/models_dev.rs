@@ -256,4 +256,18 @@ mod tests {
         assert_eq!(CUSTOM_PROVIDER_ID, "custom");
         assert!(POPULAR_PROVIDERS.contains(&"deepgram"));
     }
+
+    #[test]
+    fn openrouter_exposes_mai_transcribe_2_5_over_openai_transcriptions() {
+        let provider = provider("openrouter").expect("openrouter provider");
+        let model = provider
+            .models
+            .iter()
+            .find(|model| model.id == "microsoft/mai-transcribe-2.5")
+            .expect("MAI-Transcribe-2.5 model");
+        assert_eq!(model.api, RemoteModelApi::Transcription);
+        let endpoint = model.default_endpoint().expect("default endpoint");
+        assert_eq!(endpoint.protocol, CustomProtocol::OpenaiTranscriptions);
+        assert_eq!(endpoint.base_url, "https://openrouter.ai/api/v1");
+    }
 }

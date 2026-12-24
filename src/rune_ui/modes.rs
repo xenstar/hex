@@ -32,6 +32,7 @@ use crate::dictation::text_replacements::TextReplacement;
 use crate::personal_commands::{HostState, StatusSnapshot, StatusTransformation};
 use transformations::transformations;
 
+mod cleanup;
 mod fixtures;
 mod neutral_voice;
 mod prompt_rewrite;
@@ -89,6 +90,7 @@ struct Editor {
     base: DictationMode,
     name: TextEdit,
     prompt: TextEdit,
+    cleanup_model: TextEdit,
     deadline: TextEdit,
     replacements: Vec<(TextEdit, TextEdit)>,
 }
@@ -100,6 +102,11 @@ impl Editor {
         for (field, before, after) in [
             (&mut self.name, old.name, next.name),
             (&mut self.prompt, old.prompt, next.prompt),
+            (
+                &mut self.cleanup_model,
+                old.cleanup_model,
+                next.cleanup_model,
+            ),
             (&mut self.deadline, old.deadline, next.deadline),
         ] {
             // Saves trim, so a trailing space just typed isn't a change; a
@@ -126,6 +133,7 @@ impl Editor {
             base: mode.clone(),
             name: TextEdit::new(mode.name.clone()),
             prompt: TextEdit::new(mode.post_processing.prompt.clone()),
+            cleanup_model: TextEdit::new(mode.post_processing.cleanup_model.clone()),
             deadline: TextEdit::new(mode.post_processing.deadline_seconds.to_string()),
             replacements: mode
                 .replacements
@@ -280,6 +288,7 @@ impl ModesPane {
             })
             .collect();
         mode.post_processing.prompt = editor.prompt.text.trim().to_string();
+        mode.post_processing.cleanup_model = editor.cleanup_model.text.trim().to_string();
         mode.post_processing.deadline_seconds = editor
             .deadline
             .text
@@ -1298,7 +1307,14 @@ fn processing(
         return section(p, "processing", tr("Processing"), rows);
     }
     let enabled = current.post_processing.enabled;
-    let can_toggle = enabled || ui.models.available();
+    let lab = crate::labs::Feature::RemoteDictation.on(&ui.settings);
+    let byok = lab && current.post_processing.cleanup_byok;
+    let can_toggle = enabled || ui.models.available() || lab;
+    let rewrite_label = if byok {
+        tr("Rewrite with your cleanup model")
+    } else {
+        tr("Rewrite with OpenCode")
+    };
     let toggle = switch(enabled)
         .disabled(!can_toggle)
         .on_toggle(|ui: &mut Ui| {
@@ -1310,8 +1326,12 @@ fn processing(
         })
         .build(p.k)
         .key("processing-toggle")
-        .label(tr("Rewrite with OpenCode"));
-    let reason = if can_toggle {
+        .label(rewrite_label);
+    let reason = if byok {
+        Some(tr(
+            "Sends the transcript to OpenRouter with the key saved in Remote dictation.",
+        ))
+    } else if can_toggle {
         Some(tr("Sends the transcript to your OpenCode model"))
     } else {
         models::unavailable_reason(ui, OpenCodeFeature::Transformation)
@@ -1319,7 +1339,7 @@ fn processing(
     let mut rows = vec![setting_row(
         p,
         "processing-enabled",
-        tr("Rewrite with OpenCode"),
+        rewrite_label,
         reason,
         toggle,
     )];
@@ -1328,7 +1348,12 @@ fn processing(
     rows.extend(neutral_voice::row(ui, p));
     rows.extend(prompt_rewrite::row(ui, p));
     if enabled {
-        rows.extend(models::rows(ui, p, Target::Mode(selection), layer));
+        if lab {
+            rows.extend(cleanup::rows(ui, p, selection));
+        }
+        if !byok {
+            rows.extend(models::rows(ui, p, Target::Mode(selection), layer));
+        }
         rows.extend(short_rewrite::row(ui, p));
         rows.push(setting_row(
             p,
@@ -1357,7 +1382,11 @@ fn processing(
                 )
                 .child(
                     TextArea::new(&ui.modes.editor.prompt)
-                        .placeholder(tr("Describe how OpenCode should rewrite your dictation…"))
+                        .placeholder(if byok {
+                            tr("Describe how your cleanup model should rewrite your dictation…")
+                        } else {
+                            tr("Describe how OpenCode should rewrite your dictation…")
+                        })
                         .rows(4)
                         .width(None)
                         .return_inserts_newline(true)
@@ -1367,7 +1396,7 @@ fn processing(
                 ),
         );
     }
-    if let Some(notice) = models::unavailable(ui, p, OpenCodeFeature::Transformation) {
+    if !byok && let Some(notice) = models::unavailable(ui, p, OpenCodeFeature::Transformation) {
         rows.push(notice);
     }
     section(p, "processing", tr("Processing"), rows)
@@ -1592,5 +1621,97 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert_eq!(rt.state.modes.editor.prompt.text, "First paragraph\n");
+    }
+
+    /// The fork's direct cleanup provider rows appear only with Labs › Remote
+    /// dictation and a mode whose rewrite is on. Choosing OpenRouter hides the
+    /// OpenCode model row and saves the model ID from its text field.
+    #[test]
+    fn byok_cleanup_rows_follow_the_lab_and_save_the_openrouter_provider() {
+        let settle = |rt: &mut rune::Runtime<Ui>| {
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        let tap = |rt: &mut rune::Runtime<Ui>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(rt);
+        };
+        let chat = |rt: &rune::Runtime<Ui>| {
+            rt.state.settings.dictation_processing.modes[0]
+                .post_processing
+                .clone()
+        };
+        let mut state = Ui::with(settings(), super::super::Service::Fixture(Vec::new()));
+        let (_, apply) = super::super::scenes::SCENES
+            .iter()
+            .find(|(name, _)| *name == "modes")
+            .unwrap();
+        apply(&mut state);
+        let env = rune::Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let text =
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+        let mut rt =
+            super::super::offscreen::runtime(state, super::super::view, (980.0, 2000.0), env, text);
+        settle(&mut rt);
+
+        assert!(!rt.state.settings.labs.remote_dictation);
+        assert!(
+            rt.find("opencode-model").is_some(),
+            "OpenCode stays the default"
+        );
+        assert!(
+            rt.find("cleanup-provider").is_none(),
+            "lab off, no provider row"
+        );
+
+        crate::labs::Feature::RemoteDictation.set(&mut rt.state.settings, true);
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(
+            rt.find("cleanup-provider").is_some(),
+            "lab on, provider row shows"
+        );
+        assert!(
+            rt.find("opencode-model").is_some(),
+            "OpenCode is still selected"
+        );
+        assert!(
+            rt.find("cleanup-model-input").is_none(),
+            "OpenRouter off, no model field"
+        );
+
+        tap(&mut rt, "cleanup-provider-choice/segment1");
+        assert!(
+            chat(&rt).cleanup_byok,
+            "choosing OpenRouter saves the provider"
+        );
+        assert!(
+            rt.find("cleanup-model-input").is_some(),
+            "OpenRouter on, model field shows"
+        );
+        assert!(
+            rt.find("opencode-model").is_none(),
+            "OpenCode row hides for OpenRouter"
+        );
+
+        rt.update(|ui, _| {
+            ui.modes.editor.cleanup_model = TextEdit::new("qwen/qwen3.8-flash");
+        });
+        rt.state.flush_drafts();
+        settle(&mut rt);
+        assert_eq!(chat(&rt).cleanup_model, "qwen/qwen3.8-flash");
+
+        tap(&mut rt, "cleanup-provider-choice/segment0");
+        assert!(!chat(&rt).cleanup_byok, "switching back saves OpenCode");
+        assert!(rt.find("opencode-model").is_some(), "OpenCode row returns");
+        assert!(
+            rt.find("cleanup-model-input").is_none(),
+            "OpenRouter model field hides"
+        );
     }
 }

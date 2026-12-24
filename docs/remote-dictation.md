@@ -320,3 +320,23 @@ remain usable and saved choices stay on disk. `DisableAnnotate` leaves Remote
 Dictation itself usable, keeps `labs.remote_dictation` on in memory, and
 turns the remote Annotate route off (the runtime gate reads `Lock::Annotate`;
 there is no separate annotations setting to change or report as `managed`).
+
+## OpenRouter with MAI-Transcribe-2.5
+
+The bundled models.dev catalog includes the **OpenRouter** provider and its
+`microsoft/mai-transcribe-2.5` transcription model, using the
+`openai-transcriptions` protocol at `https://openrouter.ai/api/v1`. To dictate
+with it:
+
+1. Turn on **Labs › Remote dictation**.
+2. Open **General › Remote dictation** and choose the **Custom API** tab.
+3. Pick **OpenRouter**, select **MAI-Transcribe-2.5**, and enter the OpenRouter
+   API key. The key is stored only in the owner-only `remote-secrets.json`
+   file under the `openrouter` slot.
+4. In **Use remote for**, turn on **Dictation**.
+
+Hex sends the recorded WAV to
+`https://openrouter.ai/api/v1/audio/transcriptions` as multipart form data,
+with the model ID and bearer token. The same saved `openrouter` key is used by
+the fork's direct cleanup and rewrite feature; see
+[`byok-cleanup.md`](byok-cleanup.md).

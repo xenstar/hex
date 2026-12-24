@@ -1056,3 +1056,10 @@ pub fn microphone_linger() -> Option<std::time::Duration> {
         seconds => Some(std::time::Duration::from_secs(seconds)),
     }
 }
+
+/// Labs › Remote dictation is on. Besides remote speech, this lab gates the
+/// fork's direct OpenRouter/Qwen cleanup rewrite so both user-key features
+/// sit behind the same off-by-default switch.
+pub fn remote_dictation() -> bool {
+    feature_on(Feature::RemoteDictation)
+}

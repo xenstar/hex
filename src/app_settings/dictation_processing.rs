@@ -70,6 +70,15 @@ pub struct DictationPostProcessing {
     /// value, always rewrites.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skip_under_words: u32,
+    /// Send this mode's rewrite to the owner's own OpenAI-compatible cleanup
+    /// endpoint (OpenRouter by default) instead of OpenCode. Off for every
+    /// existing mode; also gated by Labs › Remote dictation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleanup_byok: bool,
+    /// Model ID sent to the cleanup endpoint, for example
+    /// `qwen/qwen3.8-flash`. Empty cannot rewrite through the provider.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cleanup_model: String,
 }
 
 fn is_zero(words: &u32) -> bool {
@@ -85,6 +94,8 @@ impl Default for DictationPostProcessing {
             variant: None,
             deadline_seconds: 30,
             skip_under_words: 0,
+            cleanup_byok: false,
+            cleanup_model: String::new(),
         }
     }
 }
@@ -144,5 +155,31 @@ mod tests {
     fn an_off_mode_serializes_without_neutral_voice() {
         let saved = serde_json::to_value(DictationMode::default()).unwrap();
         assert!(saved.get("neutral_voice").is_none());
+    }
+
+    #[test]
+    fn a_mode_keeps_its_direct_cleanup_choice_and_old_modes_default_off() {
+        let old: DictationMode = serde_json::from_str(
+            r#"{"name":"Notes","post_processing":{"enabled":true,"model":"openai/gpt-5.4-nano"}}"#,
+        )
+        .unwrap();
+        assert!(!old.post_processing.cleanup_byok);
+        assert!(old.post_processing.cleanup_model.is_empty());
+
+        let mode: DictationMode = serde_json::from_str(
+            r#"{"name":"Notes","post_processing":{"enabled":true,"cleanup_byok":true,"cleanup_model":"qwen/qwen3.8-flash"}}"#,
+        )
+        .unwrap();
+        assert!(mode.post_processing.cleanup_byok);
+        assert_eq!(mode.post_processing.cleanup_model, "qwen/qwen3.8-flash");
+        let saved = serde_json::to_value(&mode).unwrap();
+        assert_eq!(saved["post_processing"]["cleanup_byok"], true);
+        assert_eq!(
+            saved["post_processing"]["cleanup_model"],
+            "qwen/qwen3.8-flash"
+        );
+        let off = serde_json::to_value(DictationMode::default()).unwrap();
+        assert!(off["post_processing"].get("cleanup_byok").is_none());
+        assert!(off["post_processing"].get("cleanup_model").is_none());
     }
 }

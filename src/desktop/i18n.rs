@@ -22,6 +22,7 @@ mod capture_unification;
 mod chinese_output;
 mod classic_indicator;
 mod cleanup;
+mod cleanup_byok;
 mod cleanup_language;
 mod clipboard_phrase;
 mod clock;
@@ -439,6 +440,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         start_in_menu_bar::TRANSLATIONS,
         speaker_diarization::TRANSLATIONS,
         cleanup_language::TRANSLATIONS,
+        cleanup_byok::TRANSLATIONS,
         settings::TRANSLATIONS,
         settings_search::TRANSLATIONS,
         sound_server::TRANSLATIONS,
@@ -852,6 +854,7 @@ mod tests {
         include_str!("../rune_ui/model_details.rs"),
         include_str!("../rune_ui/model_import.rs"),
         include_str!("../rune_ui/modes.rs"),
+        include_str!("../rune_ui/modes/cleanup.rs"),
         include_str!("../rune_ui/modes/neutral_voice.rs"),
         include_str!("../rune_ui/modes/prompt_rewrite.rs"),
         include_str!("../rune_ui/modes/short_rewrite.rs"),

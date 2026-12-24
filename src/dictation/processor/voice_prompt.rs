@@ -47,14 +47,7 @@ pub(super) fn voice_prompt_processed(
     );
     // A voice prompt is one request: the mode's own rewrite never runs, even
     // while its switch is off, with its model and deadline when it names one.
-    let (text, observation) = generate_observed(
-        &request,
-        profile.model.as_ref(),
-        profile.deadline,
-        cancelled,
-        &profile.name,
-        Instant::now(),
-    );
+    let (text, observation) = generate_observed(&request, profile, cancelled, Instant::now());
     let model = model_label(&observation);
     match &observation.fallback {
         None => tracing::info!(

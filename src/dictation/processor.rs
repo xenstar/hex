@@ -12,6 +12,7 @@ use crate::dictation::numbers::numbers_only;
 use crate::dictation::text_replacements::ReplacementSet;
 use crate::dictation::vocabulary::VocabularyEntry;
 
+mod byok;
 mod generation;
 mod processed;
 mod short_rewrite;
@@ -119,6 +120,8 @@ pub struct Profile {
     /// Dictations under this many words skip the rewrite while Labs › Paste
     /// short dictations fast is on; 0 never skips.
     skip_under_words: u32,
+    /// Direct cleanup target (Labs › Remote dictation); see `byok`.
+    cleanup: byok::Cleanup,
 }
 
 impl Profile {
@@ -136,6 +139,7 @@ impl Profile {
             neutral_voice: false,
             prompt_rewrite: false,
             skip_under_words: 0,
+            cleanup: byok::Cleanup::default(),
         }
     }
 
@@ -246,8 +250,11 @@ impl Profile {
         } else {
             transformations
         };
+        let direct_cleanup = settings.cleanup_byok && crate::labs::remote_dictation();
         let mut profile = Self::new(name, &settings.prompt)
-            .ai_enabled(settings.enabled && !policy.locks(Lock::OpenCodeProcessing))
+            .ai_enabled(
+                settings.enabled && (direct_cleanup || !policy.locks(Lock::OpenCodeProcessing)),
+            )
             .replacements(replacements)
             .transformations(transformations);
         if let Some((provider, model)) = settings
@@ -265,6 +272,7 @@ impl Profile {
             }
         }
         profile.skip_under_words = settings.skip_under_words;
+        profile.cleanup = byok::Cleanup::from_settings(settings);
         profile.deadline(Duration::from_secs(settings.deadline_seconds.max(1)))
     }
 }
@@ -781,14 +789,7 @@ impl Profiles {
             ),
             source,
         );
-        let (text, observation) = generate_observed(
-            &prompt,
-            profile.model.as_ref(),
-            profile.deadline,
-            cancelled,
-            &profile.name,
-            Instant::now(),
-        );
+        let (text, observation) = generate_observed(&prompt, profile, cancelled, Instant::now());
         let model = model_label(&observation);
         match &observation.fallback {
             None => tracing::info!(
@@ -892,21 +893,23 @@ pub(crate) fn generate_text_with(
 
 /// Runs one generation and reports it as a processing observation. The text is
 /// `None` whenever the caller must fall back, with the reason recorded in the
-/// observation.
+/// observation. A mode using its own cleanup provider never touches OpenCode.
 fn generate_observed(
     prompt: &str,
-    model: Option<&Model>,
-    deadline: Duration,
+    profile: &Profile,
     cancelled: &AtomicBool,
-    profile_name: &str,
     started: Instant,
 ) -> (Option<String>, ProcessingObservation) {
-    observed(
-        generate_cancellable(prompt, model, deadline, cancelled),
-        model,
-        profile_name,
-        started.elapsed(),
-    )
+    let target = byok::target(profile);
+    let requested = target
+        .as_ref()
+        .map(byok::CleanupTarget::model)
+        .or(profile.model.as_ref());
+    let result = match &target {
+        Some(target) => byok::generate(prompt, target, profile.deadline, cancelled),
+        None => generate_cancellable(prompt, profile.model.as_ref(), profile.deadline, cancelled),
+    };
+    observed(result, requested, &profile.name, started.elapsed())
 }
 
 /// The text and observation for one generation. The observation names the
