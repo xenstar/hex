@@ -18,28 +18,33 @@ pub fn is_macos_test_build() -> bool {
     cfg!(target_os = "macos") && option_env!("HEX_TEST_BUILD") == Some("1")
 }
 
-/// The name menus show, so a test build running beside Hex reads as itself.
-#[cfg(target_os = "macos")]
+/// The name menus show, so a test build or the Windows fork running beside
+/// Hex reads as itself.
 pub fn app_name() -> &'static str {
+    #[cfg(target_os = "macos")]
     if is_macos_test_build() {
-        "Hex Test"
-    } else {
-        "Hex"
+        return "Hex Test";
     }
+    crate::brand::APP_NAME
+}
+
+/// The default support root, ignoring `HEX_APPLICATION_SUPPORT_DIR`.
+pub fn default_support_dir() -> Result<PathBuf> {
+    let data =
+        dirs::data_dir().ok_or_else(|| eyre!("application data directory is unavailable"))?;
+    let folder = if is_macos_test_build() {
+        "hex-test"
+    } else {
+        crate::brand::APP_ID
+    };
+    Ok(data.join(folder))
 }
 
 pub fn support_dir() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("HEX_APPLICATION_SUPPORT_DIR") {
         return Ok(path.into());
     }
-    let data =
-        dirs::data_dir().ok_or_else(|| eyre!("application data directory is unavailable"))?;
-    let folder = if is_macos_test_build() {
-        "hex-test"
-    } else {
-        "hex"
-    };
-    Ok(data.join(folder))
+    default_support_dir()
 }
 
 pub fn logs_dir() -> Result<PathBuf> {
@@ -91,7 +96,7 @@ fn local_support_dir() -> Option<PathBuf> {
     }
     std::env::var_os("LOCALAPPDATA")
         .filter(|value| !value.is_empty())
-        .map(|local| PathBuf::from(local).join("hex"))
+        .map(|local| PathBuf::from(local).join(crate::brand::APP_ID))
 }
 
 /// `local`, after moving `roaming` there if only `roaming` exists. A move that
@@ -302,8 +307,11 @@ pub fn audio_dir() -> Option<PathBuf> {
 }
 
 fn user_config_dir_in(home: &std::path::Path, test_build: bool) -> PathBuf {
-    home.join(".config")
-        .join(if test_build { "hex-test" } else { "hex" })
+    home.join(".config").join(if test_build {
+        "hex-test"
+    } else {
+        crate::brand::APP_ID
+    })
 }
 
 #[cfg(test)]
@@ -366,13 +374,39 @@ mod tests {
     #[test]
     fn each_build_has_its_own_config_folder() {
         let home = std::path::Path::new("/Users/alex");
+        let normal = if cfg!(windows) { "hex-enhance" } else { "hex" };
         assert_eq!(
             user_config_dir_in(home, false),
-            home.join(".config").join("hex")
+            home.join(".config").join(normal)
         );
         assert_eq!(
             user_config_dir_in(home, true),
             home.join(".config").join("hex-test")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_enhance_keeps_its_data_folders_apart_from_hex() {
+        assert_eq!(app_name(), "Hex Enhance");
+        let roaming = default_support_dir().unwrap();
+        let local = local_support_dir().unwrap();
+        let config = user_config_dir_in(std::path::Path::new(r"C:\Users\alex"), false);
+        assert_eq!(
+            roaming.file_name().and_then(|name| name.to_str()),
+            Some("hex-enhance")
+        );
+        assert_eq!(
+            local.file_name().and_then(|name| name.to_str()),
+            Some("hex-enhance")
+        );
+        assert_eq!(
+            config.file_name().and_then(|name| name.to_str()),
+            Some("hex-enhance")
+        );
+        assert_ne!(
+            roaming.file_name().and_then(|name| name.to_str()),
+            Some("hex")
         );
     }
 

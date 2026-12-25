@@ -8,7 +8,7 @@ use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
 use crate::desktop::login_item::{LoginItemStatus, from_rune};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const VALUE_NAME: &str = "Hex";
+const VALUE_NAME: &str = crate::brand::STARTUP_VALUE_NAME;
 
 fn rune_options() -> rune::login_item::LoginItemOptions {
     rune::login_item::LoginItemOptions::new()

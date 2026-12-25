@@ -514,9 +514,20 @@ pub struct Updater {
     shared: Arc<Shared>,
 }
 
+/// Hex Enhance is built and installed from this fork, never from Anomaly's
+/// release channel. Treating it as a source build keeps the upstream updater
+/// from checking, downloading, or replacing the fork.
+fn update_method() -> Method {
+    if crate::brand::WINDOWS_ENHANCE {
+        Method::Source
+    } else {
+        platform::method()
+    }
+}
+
 impl Updater {
     pub fn start() -> Self {
-        let method = platform::method();
+        let method = update_method();
         let disabled = if option_env!("HEX_TEST_BUILD") == Some("1") || updates_off_by_env() {
             Some(DesktopUpdateStatus::Unavailable)
         } else if crate::app_paths::is_local_build() {
@@ -1251,6 +1262,13 @@ mod tests {
         assert_eq!(Method::Package("aur").distribution(), "aur");
         assert_eq!(Method::Unknown.distribution(), "unknown");
         assert_eq!(Method::Package("aur").channel(), "stable");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn enhance_is_a_source_build_without_an_upstream_update_channel() {
+        assert_eq!(update_method(), Method::Source);
+        assert_eq!(Updater::start().status(), DesktopUpdateStatus::SourceBuild);
     }
 
     fn staged_update(version: &str, sha: char) -> StagedUpdate {

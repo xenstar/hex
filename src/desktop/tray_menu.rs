@@ -227,15 +227,35 @@ mod tray {
             self.state == Some(VoiceState::Transcribing)
         }
 
+        /// Keep Windows tray labels and its hover text distinct from an
+        /// official Hex running beside Hex Enhance. Other platforms keep the
+        /// upstream translations.
+        fn tray_text(key: &'static str) -> &'static str {
+            if crate::brand::WINDOWS_ENHANCE {
+                match key {
+                    "Hex Dictation" => "Hex Enhance",
+                    "Hex Dictation: recording" => "Hex Enhance: recording",
+                    "Hex Dictation: transcribing" => "Hex Enhance: transcribing",
+                    "Hex Dictation: update available" => "Hex Enhance: update available",
+                    "Show Hex" => "Show Hex Enhance",
+                    "Enable / Disable Hex" => "Enable / Disable Hex Enhance",
+                    "Quit Hex" => "Quit Hex Enhance",
+                    _ => key,
+                }
+            } else {
+                tr(key)
+            }
+        }
+
         pub(crate) fn tooltip(&self) -> &'static str {
             if self.recording() {
-                tr("Hex Dictation: recording")
+                Self::tray_text("Hex Dictation: recording")
             } else if self.transcribing() {
-                tr("Hex Dictation: transcribing")
+                Self::tray_text("Hex Dictation: transcribing")
             } else if self.update.is_some() {
-                tr("Hex Dictation: update available")
+                Self::tray_text("Hex Dictation: update available")
             } else {
-                tr("Hex Dictation")
+                Self::tray_text("Hex Dictation")
             }
         }
 
@@ -253,7 +273,7 @@ mod tray {
                 menu.push(TrayItem::action("status", status).enabled(false));
                 menu.push(TrayItem::Separator);
             }
-            menu.push(TrayItem::action("show", tr("Show Hex")));
+            menu.push(TrayItem::action("show", Self::tray_text("Show Hex")));
             menu.push(
                 TrayItem::action("paste-last", tr("Paste last dictation")).enabled(self.listening),
             );
@@ -353,8 +373,11 @@ mod tray {
                     TrayItem::action("update", offer.label.clone())
                 }
             }));
-            menu.push(TrayItem::action("toggle", tr("Enable / Disable Hex")));
-            menu.push(TrayItem::action("quit", tr("Quit Hex")));
+            menu.push(TrayItem::action(
+                "toggle",
+                Self::tray_text("Enable / Disable Hex"),
+            ));
+            menu.push(TrayItem::action("quit", Self::tray_text("Quit Hex")));
             menu
         }
     }
@@ -527,7 +550,12 @@ mod tests {
             Some(TrayCommand::PasteLast)
         );
         assert_eq!(TrayCommand::from_id("status"), None);
-        assert_eq!(view.tooltip(), "Hex Dictation: recording");
+        let recording_tip = if crate::brand::WINDOWS_ENHANCE {
+            "Hex Enhance: recording"
+        } else {
+            "Hex Dictation: recording"
+        };
+        assert_eq!(view.tooltip(), recording_tip);
         // Meetings on adds its items after Paste last dictation.
         let meeting = TrayView {
             meetings: Some(MeetingTray::Recording),
@@ -638,7 +666,12 @@ mod tests {
             &DesktopUpdateStatus::Current,
             Vec::new(),
         );
-        assert_eq!(stopped.tooltip(), "Hex Dictation");
+        let idle_tip = if crate::brand::WINDOWS_ENHANCE {
+            "Hex Enhance"
+        } else {
+            "Hex Dictation"
+        };
+        assert_eq!(stopped.tooltip(), idle_tip);
     }
 
     #[cfg(not(target_os = "macos"))]
