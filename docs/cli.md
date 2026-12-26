@@ -1017,7 +1017,7 @@ support this lab.
     `""` for the legacy manual slot), `remote_transcription.custom.protocol`
     (`openai-chat`, `openai-responses`, `google-gemini`,
     `openai-transcriptions`, `google-transcriptions`, `deepgram`,
-    `elevenlabs`, or `assemblyai`), `remote_transcription.custom.base_url`,
+    `elevenlabs`, `assemblyai`, or `dashscope-asr`), `remote_transcription.custom.base_url`,
     `remote_transcription.custom.model_id`,
     `remote_transcription.custom.image_input` (default true),
     `remote_transcription.custom.variant`, and

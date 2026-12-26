@@ -1346,7 +1346,14 @@ fn processing(
         .label(rewrite_label);
     let reason = if byok {
         Some(tr(
-            "Sends the transcript to OpenRouter with the key saved in Remote dictation.",
+            if ui.settings.remote_transcription.custom.provider_id == "dashscope"
+                || ui.settings.remote_transcription.custom.protocol
+                    == crate::app_settings::CustomProtocol::DashscopeAsr
+            {
+                "Sends the transcript to Bailian with the key saved in Remote dictation."
+            } else {
+                "Sends the transcript to OpenRouter with the key saved in Remote dictation."
+            },
         ))
     } else if can_toggle {
         Some(tr("Sends the transcript to your OpenCode model"))
@@ -1715,6 +1722,25 @@ mod tests {
             rt.find("opencode-model").is_none(),
             "OpenCode row hides for OpenRouter"
         );
+        assert!(
+            rt.find("cleanup-thinking").is_some(),
+            "OpenRouter shows the model's thinking choice"
+        );
+        assert!(
+            !chat(&rt).cleanup_thinking,
+            "thinking starts off so cleanup returns promptly"
+        );
+
+        tap(&mut rt, "cleanup-thinking-choice/segment1");
+        assert!(
+            chat(&rt).cleanup_thinking,
+            "choosing On saves thinking for this mode"
+        );
+        tap(&mut rt, "cleanup-thinking-choice/segment0");
+        assert!(
+            !chat(&rt).cleanup_thinking,
+            "choosing Off disables thinking again"
+        );
 
         rt.update(|ui, _| {
             ui.modes.editor.cleanup_model = TextEdit::new("qwen/qwen3.8-flash");
@@ -1729,6 +1755,10 @@ mod tests {
         assert!(
             rt.find("cleanup-model-input").is_none(),
             "OpenRouter model field hides"
+        );
+        assert!(
+            rt.find("cleanup-thinking").is_none(),
+            "OpenRouter thinking row hides"
         );
     }
 

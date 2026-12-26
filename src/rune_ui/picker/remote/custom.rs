@@ -153,7 +153,16 @@ impl State {
             changed |= self.load_slot_buffers(&slot);
         }
 
-        let trimmed = self.base_url.text.trim().to_owned();
+        let mut trimmed = self.base_url.text.trim().to_owned();
+        if slot == crate::transcription::remote::dashscope::DASHSCOPE_SLOT && !trimmed.is_empty() {
+            let normalized = crate::transcription::remote::dashscope::normalize_http_base(&trimmed);
+            if valid_http_base_url(&normalized) {
+                if self.base_url.text != normalized {
+                    self.base_url.text = normalized.clone();
+                }
+                trimmed = normalized;
+            }
+        }
         let invalid = !trimmed.is_empty() && !valid_http_base_url(&trimmed);
         if self.base_url_invalid != invalid {
             self.base_url_invalid = invalid;
@@ -401,10 +410,15 @@ fn default_draft_for_provider(prov: &models_dev::Provider) -> ProviderDraft {
             variant: lowest_variant(&m.to_remote_model(prov, Some(protocol))),
         };
     }
+    let model_id = if prov.id == crate::transcription::remote::dashscope::DASHSCOPE_SLOT {
+        crate::transcription::remote::dashscope::DEFAULT_ASR_MODEL.to_owned()
+    } else {
+        String::new()
+    };
     ProviderDraft {
         protocol: prov.default_protocol,
         base_url: prov.default_base_url.clone(),
-        model_id: String::new(),
+        model_id,
         image_input: prov.default_protocol.is_chat(),
         variant: String::new(),
     }
@@ -531,8 +545,43 @@ fn switch_provider(ui: &mut Ui, new_id: &str) {
         st.base_url_invalid = false;
         st.loaded_slot = Some(new_id.to_owned());
     }
+    if new_id == crate::transcription::remote::dashscope::DASHSCOPE_SLOT {
+        apply_bailian_friend_defaults(ui);
+    } else if old_slot == crate::transcription::remote::dashscope::DASHSCOPE_SLOT {
+        restore_openrouter_cleanup_model(ui);
+    }
     close_combos(ui);
     ui.open = None;
+}
+
+/// Picking Bailian should be enough besides the API key: China WSS speech,
+/// remote dictation, and the same key for Qwen cleanup.
+fn apply_bailian_friend_defaults(ui: &mut Ui) {
+    ui.update(|settings| {
+        settings.labs.remote_dictation = true;
+        settings.remote_transcription.backend = RemoteTranscriptionBackend::Custom;
+        settings.remote_transcription.use_for.dictation = true;
+        let processing = &mut settings.dictation_processing.default_mode.post_processing;
+        processing.enabled = true;
+        processing.cleanup_byok = true;
+        processing.cleanup_thinking = false;
+        if processing.cleanup_model.trim().is_empty() || processing.cleanup_model.contains('/') {
+            processing.cleanup_model =
+                crate::transcription::remote::dashscope::DEFAULT_CLEANUP_MODEL.into();
+        }
+    });
+    crate::labs::apply(&ui.settings.labs);
+}
+
+fn restore_openrouter_cleanup_model(ui: &mut Ui) {
+    ui.update(|settings| {
+        let processing = &mut settings.dictation_processing.default_mode.post_processing;
+        if processing.cleanup_model.trim()
+            == crate::transcription::remote::dashscope::DEFAULT_CLEANUP_MODEL
+        {
+            processing.cleanup_model = "qwen/qwen3.8-flash".into();
+        }
+    });
 }
 
 fn select_catalog_model(ui: &mut Ui, prov: &'static models_dev::Provider, model_id: &str) {
