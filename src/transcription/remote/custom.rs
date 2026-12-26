@@ -35,10 +35,11 @@ pub enum CustomProtocol {
     Deepgram,
     Elevenlabs,
     Assemblyai,
+    DashscopeAsr,
 }
 
 impl CustomProtocol {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::OpenaiChat,
         Self::OpenaiResponses,
         Self::GoogleGemini,
@@ -47,6 +48,7 @@ impl CustomProtocol {
         Self::Deepgram,
         Self::Elevenlabs,
         Self::Assemblyai,
+        Self::DashscopeAsr,
     ];
     pub fn is_chat(self) -> bool {
         matches!(
@@ -72,6 +74,7 @@ impl CustomProtocol {
             Self::Deepgram => "https://api.deepgram.com",
             Self::Elevenlabs => "https://api.elevenlabs.io",
             Self::Assemblyai => "https://api.assemblyai.com",
+            Self::DashscopeAsr => "https://dashscope.aliyuncs.com",
         }
     }
     pub fn label(self) -> &'static str {
@@ -84,6 +87,7 @@ impl CustomProtocol {
             Self::Deepgram => "Deepgram",
             Self::Elevenlabs => "ElevenLabs",
             Self::Assemblyai => "AssemblyAI",
+            Self::DashscopeAsr => "Bailian Qwen ASR",
         }
     }
     pub fn as_str(self) -> &'static str {
@@ -96,6 +100,7 @@ impl CustomProtocol {
             Self::Deepgram => "deepgram",
             Self::Elevenlabs => "elevenlabs",
             Self::Assemblyai => "assemblyai",
+            Self::DashscopeAsr => "dashscope-asr",
         }
     }
 }
@@ -160,17 +165,30 @@ pub struct CustomCall {
     pub image_bytes: Vec<u8>,
     pub hotwords_context: Option<String>,
     pub asr_prompt: Option<String>,
+    /// Canonical newline-separated vocabulary, used for OpenRouter keyterms
+    /// and Bailian Qwen hotwords.
+    pub hotwords: Option<String>,
+    /// Hex's saved dictation language, such as `en` or `en-US`.
+    pub language: Option<String>,
+    /// Custom API provider slot, such as `openrouter` or `dashscope`.
+    pub provider_id: String,
     pub system_prompt: &'static str,
     pub instruction: &'static str,
 }
 
 pub(crate) fn transcribe(
-    call: CustomCall,
+    mut call: CustomCall,
     secrets: &CustomSecrets,
     cancel: Arc<AtomicBool>,
 ) -> Result<String, String> {
     if cancel.load(Ordering::Acquire) {
         return Err(CANCELLED.into());
+    }
+    if call.protocol == CustomProtocol::DashscopeAsr {
+        call.base_url = super::dashscope::normalize_http_base(&call.base_url);
+        if call.base_url.is_empty() {
+            call.base_url = super::dashscope::DEFAULT_HTTP_BASE.to_owned();
+        }
     }
     let base_url = call.base_url.trim().trim_end_matches('/').to_owned();
     if base_url.is_empty() {
@@ -191,8 +209,20 @@ pub(crate) fn transcribe(
     if call.protocol == CustomProtocol::Deepgram && !extra.is_empty() {
         return Err("Deepgram sends audio directly and does not accept a JSON body".into());
     }
-    if call.protocol == CustomProtocol::OpenaiTranscriptions && call.wav.len() > MAX_UPLOAD_BYTES {
+    if matches!(
+        call.protocol,
+        CustomProtocol::OpenaiTranscriptions | CustomProtocol::DashscopeAsr
+    ) && call.wav.len() > MAX_UPLOAD_BYTES
+    {
         return Err("the recording is too large to upload (limit 25 MiB)".into());
+    }
+    if call.protocol == CustomProtocol::DashscopeAsr {
+        return super::dashscope::transcribe(&call, secrets, &cancel);
+    }
+    if call.protocol == CustomProtocol::OpenaiTranscriptions
+        && super::openrouter_asr::is_openrouter(&call.provider_id, &base_url)
+    {
+        return transcribe_openrouter(&call, secrets, &base_url, &cancel);
     }
     if call.protocol.is_chat() {
         let _ = image_mime(&call)?;
@@ -246,6 +276,9 @@ pub(crate) fn transcribe(
                 let model = elevenlabs(&base_url, secrets).transcription(call.model_id.as_str());
                 let request = audio_request(model, &call, secrets, &extra, false);
                 transcribe_request(&client, request, secrets, &cancel).await
+            }
+            CustomProtocol::DashscopeAsr => {
+                unreachable!("DashScope ASR is handled before the OpenAPI runtime")
             }
             CustomProtocol::Assemblyai => {
                 let model = assemblyai(&base_url, secrets).transcription(call.model_id.as_str());
@@ -482,6 +515,86 @@ fn openai_chat_messages(call: &CustomCall) -> Result<Vec<Value>, String> {
         json!({"role": "user", "content": content}),
     ])
 }
+fn transcribe_openrouter(
+    call: &CustomCall,
+    secrets: &CustomSecrets,
+    base_url: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
+    let keyterms =
+        super::openrouter_asr::normalize_keyterms(call.hotwords.as_deref(), call.model_id.trim());
+    let prepared = super::openrouter_asr::prepare(
+        call.model_id.trim(),
+        &call.wav,
+        call.language.as_deref(),
+        &keyterms,
+        asr_prompt(call),
+    )?;
+    let endpoint = format!("{base_url}/audio/transcriptions");
+    let authorization = format!("Bearer {}", secrets.api_key.trim());
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    if !secrets.api_key.trim().is_empty() {
+        headers.push(("Authorization", authorization.as_str()));
+    }
+    for (name, value) in &secrets.headers {
+        headers.push((name.as_str(), value.as_str()));
+    }
+    let loopback = url::Url::parse(&endpoint)
+        .ok()
+        .is_some_and(|url| super::is_loopback(&url));
+    let configure = |config: crate::net::Config| {
+        config
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(None)
+    };
+    let agent = if loopback {
+        crate::net::loopback_agent(configure)
+    } else {
+        crate::net::agent(&endpoint, |config| configure(config).https_only(true))
+    };
+    let content_type = format!("multipart/form-data; boundary={}", prepared.boundary);
+    let mut request = agent
+        .post(&endpoint)
+        .header("Accept", "application/json")
+        .header("Content-Type", &content_type)
+        .header("User-Agent", &format!("hex/{}", crate::VERSION));
+    for (name, value) in &headers {
+        request = request.header(*name, *value);
+    }
+    let mut response = request.send(&prepared.body).map_err(|error| {
+        format!(
+            "custom API request failed: {}",
+            crate::net::unreachable(&endpoint, &error)
+        )
+    })?;
+    if cancel.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
+    let status = response.status().as_u16();
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|_| {
+            "custom API request failed: the provider sent a response that is too large".to_string()
+        })?;
+    if status != 200 {
+        let detail = super::response::parse_http_error(&bytes)
+            .map(|detail| redacted(detail, secrets))
+            .map(|detail| format!(": {detail}"))
+            .unwrap_or_default();
+        return Err(format!(
+            "custom API request failed with HTTP {status}{detail}"
+        ));
+    }
+    super::response::parse_transcription_response(&bytes)
+}
+
 fn failed(error: &opencode_ai::AiError, secrets: &CustomSecrets, cancel: &AtomicBool) -> String {
     if cancel.load(Ordering::Acquire) || error.message() == CANCELLED {
         return CANCELLED.into();
@@ -610,6 +723,9 @@ mod tests {
             image_bytes: Vec::new(),
             hotwords_context: None,
             asr_prompt: None,
+            hotwords: None,
+            language: None,
+            provider_id: String::new(),
             system_prompt: "System prompt.",
             instruction: "Transcribe the audio.",
         }
@@ -750,6 +866,30 @@ mod tests {
         assert!(body.contains("Content-Type: audio/wav"));
         assert!(body.contains("custom_field"));
         assert!(body.contains("custom-value"));
+    }
+
+    #[test]
+    fn openrouter_mai_mock_sends_language_and_keyterms() {
+        let (base, rx, server) = serve("application/json", br#"{"text":" transcribed "}"#);
+        let mut call = base_call(CustomProtocol::OpenaiTranscriptions, base);
+        call.model_id = "microsoft/mai-transcribe-2.5".into();
+        call.provider_id = "openrouter".into();
+        call.language = Some("en-US".into());
+        call.hotwords = Some("JEV\nDokploy".into());
+        call.asr_prompt = Some("hint words".into());
+        let secrets = test_secrets("openrouter-secret", BTreeMap::new());
+        let text = transcribe(call, &secrets, Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(text, "transcribed");
+        let captured = rx.recv().unwrap();
+        server.join().unwrap();
+        let body = String::from_utf8_lossy(&captured.body);
+        assert!(body.contains(r#"name="language""#));
+        assert!(body.contains("\r\n\r\nen\r\n"));
+        assert_eq!(body.matches(r#"name="keyterms[]""#).count(), 2);
+        assert!(body.contains("JEV"));
+        assert!(body.contains("Dokploy"));
+        assert!(!body.contains(r#"name="prompt""#));
+        assert!(!body.contains("hint words"));
     }
 
     #[test]

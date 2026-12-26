@@ -56,6 +56,7 @@ pub use meeting_folder::default_meeting_output_folder;
 pub use meetings::*;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
+pub(crate) use remote_transcription::runtime;
 pub(crate) use remote_transcription::valid_http_base_url;
 pub use remote_transcription::*;
 pub use screenshot_exports::*;

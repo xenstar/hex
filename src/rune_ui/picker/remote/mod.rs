@@ -330,6 +330,13 @@ pub(in crate::rune_ui) fn selection_missing_reason(
         RemoteTranscriptionBackend::Custom => {
             if !remote.custom.base_url.trim().is_empty()
                 && !valid_http_base_url(&remote.custom.base_url)
+                && !(remote.custom.protocol
+                    == crate::app_settings::CustomProtocol::DashscopeAsr
+                    && valid_http_base_url(
+                        &crate::transcription::remote::dashscope::normalize_http_base(
+                            &remote.custom.base_url,
+                        ),
+                    ))
             {
                 Some(RemoteSetupReason::InvalidBaseUrl)
             } else if remote.custom.model_id.trim().is_empty() {

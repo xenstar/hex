@@ -22,6 +22,7 @@ pub const POPULAR_PROVIDERS: &[&str] = &[
     "mistral",
     "deepgram",
     "assemblyai",
+    "dashscope",
 ];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -147,6 +148,9 @@ fn load() -> Vec<Provider> {
             models: Vec::new(),
         });
     }
+    if !providers.iter().any(|provider| provider.id == "dashscope") {
+        providers.push(dashscope_provider());
+    }
     if !providers.iter().any(|provider| provider.id == "assemblyai") {
         providers.push(Provider {
             id: "assemblyai".to_owned(),
@@ -159,6 +163,39 @@ fn load() -> Vec<Provider> {
     }
     providers.sort_by(|left, right| left.id.cmp(&right.id));
     providers
+}
+
+fn dashscope_provider() -> Provider {
+    let endpoint = Endpoint {
+        protocol: CustomProtocol::DashscopeAsr,
+        base_url: crate::transcription::remote::dashscope::DEFAULT_HTTP_BASE.to_owned(),
+        variants: Vec::new(),
+    };
+    Provider {
+        id: crate::transcription::remote::dashscope::DASHSCOPE_SLOT.to_owned(),
+        name: "Bailian / DashScope".to_owned(),
+        env: Some("DASHSCOPE_API_KEY".to_owned()),
+        default_protocol: CustomProtocol::DashscopeAsr,
+        default_base_url: crate::transcription::remote::dashscope::DEFAULT_HTTP_BASE.to_owned(),
+        models: vec![
+            Model {
+                id: crate::transcription::remote::dashscope::DEFAULT_ASR_MODEL.to_owned(),
+                name: "Qwen Audio 3.1 ASR Flash Streaming".to_owned(),
+                api: crate::console::RemoteModelApi::Transcription,
+                image_input: false,
+                endpoints: vec![endpoint.clone()],
+                cost: None,
+            },
+            Model {
+                id: "qwen-audio-3.1-asr-flash-message".to_owned(),
+                name: "Qwen Audio 3.1 ASR Flash Message".to_owned(),
+                api: crate::console::RemoteModelApi::Transcription,
+                image_input: false,
+                endpoints: vec![endpoint],
+                cost: None,
+            },
+        ],
+    }
 }
 
 pub fn providers() -> &'static [Provider] {
@@ -255,6 +292,21 @@ mod tests {
         }
         assert_eq!(CUSTOM_PROVIDER_ID, "custom");
         assert!(POPULAR_PROVIDERS.contains(&"deepgram"));
+        assert!(POPULAR_PROVIDERS.contains(&"dashscope"));
+        let dashscope = provider("dashscope").expect("dashscope built-in");
+        assert_eq!(dashscope.name, "Bailian / DashScope");
+        assert_eq!(dashscope.default_protocol, CustomProtocol::DashscopeAsr);
+        assert_eq!(dashscope.default_base_url, "https://dashscope.aliyuncs.com");
+        assert_eq!(
+            dashscope.models.first().map(|model| model.id.as_str()),
+            Some("qwen-audio-3.1-asr-flash-streaming")
+        );
+        assert_eq!(
+            dashscope.models[0]
+                .default_endpoint()
+                .map(|endpoint| endpoint.protocol),
+            Some(CustomProtocol::DashscopeAsr)
+        );
     }
 
     #[test]

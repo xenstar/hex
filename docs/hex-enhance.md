@@ -45,7 +45,7 @@ Build a release and stamp a fork version:
 # Only needed for a portable SDK / Visual Studio 2019 Build Tools:
 # $env:VULKAN_SDK = 'E:\AI-WORK\Tools\VulkanSDK\1.4.370.0'
 # $env:CMAKE_GENERATOR = 'Ninja'
-$env:HEX_VERSION = "3.9.1-enhance.1"
+$env:HEX_VERSION = "3.9.1-enhance.2"
 $env:TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF"
 cargo build --locked --release --bin hex
 ```
@@ -55,8 +55,8 @@ Install it away from the official Hex directory:
 ```powershell
 .\scripts\install-windows-enhance.ps1 `
   -Executable .\target\release\hex.exe `
-  -InstallDir 'E:\Program Files\Hex Enhance' `
-  -Version "3.9.1-enhance.1"
+  -InstallDir "$env:LOCALAPPDATA\Programs\Hex Enhance" `
+  -Version "3.9.1-enhance.2"
 ```
 
 The installer refuses the official Hex directory, writes only
@@ -78,3 +78,24 @@ run the copy installed beside `hex-enhance.exe`.
 
 The fork's installer and runtime never write to the official Hex installation
 or its data folders.
+
+## Download for another Windows PC
+
+A ready Windows x64 zip is published on this fork's GitHub Releases:
+https://github.com/xenstar/hex/releases
+
+Download `HexEnhance-3.9.1-enhance.2-windows-x64.zip`, extract it, and run
+`Install Hex Enhance.cmd`. That installs `hex-enhance.exe` under
+`%LOCALAPPDATA%\Programs\Hex Enhance` and adds a Start Menu shortcut. The
+build is unsigned, so Windows SmartScreen may ask before the first launch.
+
+## Cloud dictation for a friend
+
+Hex Enhance can dictate through OpenRouter MAI-Transcribe 2.5 or Bailian /
+DashScope China. OpenRouter requests now send the language hint and MAI
+`keyterms[]` from Vocabulary. A China user can pick **Bailian / DashScope**,
+paste one Bailian API key, and dictate: speech uses Qwen WSS in China, and
+cleanup reuses that key with `qwen3.8-flash`. If the console shows a workspace
+API Host, paste it into Advanced › base URL so speech and cleanup use that
+China workspace. See [`remote-dictation.md`](remote-dictation.md) and
+[`byok-cleanup.md`](byok-cleanup.md).

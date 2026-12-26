@@ -18,9 +18,11 @@ use crate::transcription::hotwords::Hotwords;
 
 pub(crate) mod capture;
 pub(crate) mod custom;
+pub(crate) mod dashscope;
 mod multipart;
 pub(crate) mod opencode;
 mod opencode_http;
+mod openrouter_asr;
 mod response;
 mod sdk_transport;
 pub(crate) mod secrets;
@@ -95,6 +97,13 @@ pub struct RemoteRequest {
     /// Canonical newline-separated Vocabulary hotwords pinned at capture start.
     pub hotwords: Option<String>,
     pub image: Option<RemoteImage>,
+}
+
+fn current_language() -> Option<String> {
+    crate::app_settings::AppSettings::load()
+        .ok()
+        .map(|settings| settings.transcription.language)
+        .filter(|language| !language.trim().is_empty())
 }
 
 fn hotwords_context(request: &RemoteRequest) -> Option<String> {
@@ -409,6 +418,9 @@ fn transcribe_custom(
             .unwrap_or_default(),
         hotwords_context: hotwords_context(&request),
         asr_prompt: multipart::prompt_text(request.hotwords.as_deref()),
+        hotwords: request.hotwords.clone(),
+        language: current_language(),
+        provider_id: provider_id.clone(),
         system_prompt: SYSTEM_PROMPT,
         instruction: INSTRUCTION,
     };

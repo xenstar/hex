@@ -168,6 +168,17 @@ pub fn normalize_remote_base_url(base_url: &str) -> Result<String, String> {
     Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
+fn custom_base_url_ready(custom: &CustomTranscriptionSettings) -> bool {
+    let trimmed = custom.base_url.trim();
+    if trimmed.is_empty() || valid_http_base_url(trimmed) {
+        return true;
+    }
+    custom.protocol == CustomProtocol::DashscopeAsr
+        && valid_http_base_url(
+            &crate::transcription::remote::dashscope::normalize_http_base(trimmed),
+        )
+}
+
 /// Whether the selected remote backend is ready, or why it still needs setup
 /// or is blocked by managed policy. Never performs network work.
 pub fn remote_readiness(settings: &super::AppSettings) -> RemoteReadiness {
@@ -203,9 +214,7 @@ pub(crate) fn remote_readiness_under(
             }
         }
         RemoteTranscriptionBackend::Custom => {
-            if !remote.custom.base_url.trim().is_empty()
-                && !valid_http_base_url(&remote.custom.base_url)
-            {
+            if !custom_base_url_ready(&remote.custom) {
                 RemoteReadiness::NeedsSetup {
                     reason: RemoteSetupReason::InvalidBaseUrl,
                 }

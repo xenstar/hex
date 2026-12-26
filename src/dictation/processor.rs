@@ -1893,6 +1893,37 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_and_voice_prompts_keep_a_stable_cache_boundary() {
+        let profile = Profile::new("default", "Rewrite freely.");
+        let request = prompt(
+            &profile,
+            "This is the current transcript.",
+            &context("Slack", None),
+            &[],
+            Source::Dictation,
+        );
+        assert_eq!(request.matches("\n\nForeground application:").count(), 1);
+        assert!(
+            request.starts_with(PROTOCOL_PROMPT),
+            "protocol rules must stay in the cacheable prefix"
+        );
+
+        let voice = voice_prompt_request(
+            &profile,
+            &crate::dictation::voice_prompt::Instruction::Write {
+                prompt: "make this concise".into(),
+            },
+            &context("Slack", Some("https://example.com")),
+            &[],
+        );
+        assert_eq!(voice.matches("\n\nForeground application:").count(), 1);
+        assert!(
+            voice.starts_with(PROTOCOL_PROMPT),
+            "protocol rules must stay in the cacheable prefix"
+        );
+    }
+
+    #[test]
     fn caret_text_joins_the_prompt_ahead_of_the_transcript() {
         let mut with_caret = context("Slack", None);
         with_caret.caret_text = Some(CaretText {

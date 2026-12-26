@@ -10,13 +10,24 @@ installation, shortcuts, registry entries, or data folders.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$Executable,
+    [string]$Executable = '',
 
-    [string]$InstallDir = 'E:\Program Files\Hex Enhance',
+    [string]$InstallDir = $(Join-Path $env:LOCALAPPDATA 'Programs\Hex Enhance'),
 
-    [string]$Version = '3.9.1-enhance.1'
+    [string]$Version = '3.9.1-enhance.2'
 )
+
+if ([string]::IsNullOrWhiteSpace($Executable)) {
+    $beside = Join-Path $PSScriptRoot '..\hex.exe'
+    $built = Join-Path $PSScriptRoot '..\target\release\hex.exe'
+    if (Test-Path -LiteralPath $beside) {
+        $Executable = $beside
+    } elseif (Test-Path -LiteralPath $built) {
+        $Executable = $built
+    } else {
+        throw 'Pass -Executable with the built hex.exe, or put hex.exe next to the scripts folder.'
+    }
+}
 
 $ErrorActionPreference = 'Stop'
 

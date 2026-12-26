@@ -12,6 +12,7 @@ use std::time::Duration;
 use color_eyre::eyre::{Result, eyre};
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::{Generated, Model, Profile};
 
@@ -21,14 +22,25 @@ pub(super) const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
 /// Remote dictation Custom API dialog writes the same slot for provider
 /// `openrouter`, so one saved key serves both speech and cleanup.
 pub(crate) const OPENROUTER_SLOT: &str = "openrouter";
+/// The `remote-secrets.json` slot for a Bailian / DashScope China key.
+pub(crate) const DASHSCOPE_SLOT: &str = "dashscope";
+const DASHSCOPE_CLEANUP_MODEL: &str = "qwen3.8-flash";
 /// OpenRouter chat responses are small; refuse anything over this.
 const MAX_RESPONSE: usize = 1024 * 1024;
+/// The boundary between the stable cleanup instructions and the per-dictation
+/// context. Only the text before this marker is marked as a reusable prefix.
+const PROMPT_CACHE_BOUNDARY: &str = "\n\nForeground application:";
+/// Prefix for OpenRouter's sticky provider-routing key. The suffix hashes the
+/// model and stable prompt prefix so each mode keeps its own warm cache without
+/// exposing prompt text or dictation content in logs.
+const SESSION_ID_PREFIX: &str = "hex-cleanup-";
 
 /// The model a mode's cleanup request names, for both the request body and
 /// the processing observation.
 #[derive(Clone, Debug)]
 pub(super) struct CleanupTarget {
     model: Model,
+    thinking: bool,
 }
 
 /// One mode's direct cleanup choices, copied from its persisted post-processing
@@ -37,6 +49,7 @@ pub(super) struct CleanupTarget {
 pub(super) struct Cleanup {
     enabled: bool,
     model: String,
+    thinking: bool,
 }
 
 impl Cleanup {
@@ -44,6 +57,7 @@ impl Cleanup {
         Self {
             enabled: settings.cleanup_byok,
             model: settings.cleanup_model.clone(),
+            thinking: settings.cleanup_thinking,
         }
     }
 }
@@ -66,13 +80,40 @@ fn target_when(profile: &Profile, lab_on: bool) -> Option<CleanupTarget> {
     if !lab_on || !profile.cleanup.enabled {
         return None;
     }
+    let dashscope = dashscope_cleanup_selected();
     Some(CleanupTarget {
         model: Model {
-            provider: OPENROUTER_SLOT.to_owned(),
-            id: profile.cleanup.model.trim().to_owned(),
+            provider: if dashscope {
+                DASHSCOPE_SLOT.to_owned()
+            } else {
+                OPENROUTER_SLOT.to_owned()
+            },
+            id: cleanup_model_id(profile.cleanup.model.trim(), dashscope),
             variant: None,
         },
+        thinking: profile.cleanup.thinking,
     })
+}
+
+fn dashscope_cleanup_selected() -> bool {
+    let (_, remote) = crate::app_settings::runtime();
+    remote.backend == crate::app_settings::RemoteTranscriptionBackend::Custom
+        && (remote.custom.provider_id == DASHSCOPE_SLOT
+            || remote.custom.protocol == crate::app_settings::CustomProtocol::DashscopeAsr)
+}
+
+fn cleanup_model_id(model: &str, dashscope: bool) -> String {
+    if !dashscope {
+        return model.to_owned();
+    }
+    if model.is_empty() {
+        return DASHSCOPE_CLEANUP_MODEL.to_owned();
+    }
+    model
+        .rsplit_once('/')
+        .map(|(_, id)| id)
+        .unwrap_or(model)
+        .to_owned()
 }
 
 /// Runs one cleanup or rewrite through `target` and returns the model's text.
@@ -85,23 +126,48 @@ pub(super) fn generate(
     if cancelled.load(Ordering::Acquire) {
         return Err(eyre!("Cleanup was cancelled"));
     }
+    let dashscope = target.model.provider == DASHSCOPE_SLOT;
     let model = target.model.id.trim();
     if model.is_empty() {
-        return Err(eyre!(
+        return Err(eyre!(if dashscope {
+            "Cleanup model is not set for this mode. Enter a Bailian model ID such as qwen3.8-flash."
+        } else {
             "Cleanup model is not set for this mode. Enter an OpenRouter model ID such as qwen/qwen3.8-flash."
-        ));
+        }));
     }
-    let endpoint = format!("{OPENROUTER_BASE_URL}/chat/completions");
+    let slot = if dashscope {
+        DASHSCOPE_SLOT
+    } else {
+        OPENROUTER_SLOT
+    };
+    let endpoint = if dashscope {
+        let (_, remote) = crate::app_settings::runtime();
+        crate::transcription::remote::dashscope::chat_completions_url(&remote.custom.base_url)
+    } else {
+        format!("{OPENROUTER_BASE_URL}/chat/completions")
+    };
     let secrets = crate::transcription::remote::secrets::shared_secrets()
         .map_err(|error| eyre!("Could not read the saved provider keys: {error}"))?;
-    let api_key = secrets.for_provider(OPENROUTER_SLOT).api_key;
+    let api_key = secrets.for_provider(slot).api_key;
     let api_key = api_key.trim();
     if api_key.is_empty() {
-        return Err(eyre!(
+        return Err(eyre!(if dashscope {
+            "No Bailian API key is saved. Add one under Labs › Remote dictation."
+        } else {
             "No OpenRouter API key is saved. Add one under Labs › Remote dictation."
-        ));
+        }));
     }
-    request_chat(&endpoint, api_key, model, prompt, deadline, cancelled).map(|text| Generated {
+    request_chat(
+        &endpoint,
+        api_key,
+        model,
+        prompt,
+        target.thinking,
+        deadline,
+        cancelled,
+        dashscope,
+    )
+    .map(|text| Generated {
         text,
         model: Some(target.model.clone()),
     })
@@ -110,15 +176,53 @@ pub(super) fn generate(
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
+    session_id: &'a str,
     messages: [ChatMessage<'a>; 1],
     stream: bool,
     temperature: f32,
+    reasoning: ReasoningControl,
+}
+
+/// OpenRouter's unified switch for a model's thinking/reasoning mode. Sent
+/// explicitly so a reasoning model does not think by default during cleanup.
+#[derive(Serialize)]
+struct ReasoningControl {
+    enabled: bool,
 }
 
 #[derive(Serialize)]
 struct ChatMessage<'a> {
     role: &'static str,
-    content: &'a str,
+    content: Vec<ChatContentPart<'a>>,
+}
+
+#[derive(Serialize)]
+struct ChatContentPart<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<CacheControl>,
+}
+
+#[derive(Serialize)]
+struct CacheControl {
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+/// Cache accounting returned in an OpenRouter chat completion's `usage` object.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CacheUsage {
+    prompt_tokens: u64,
+    cached_tokens: u64,
+    cache_write_tokens: u64,
+}
+
+#[derive(Debug)]
+struct ChatCompletion {
+    text: String,
+    usage: Option<CacheUsage>,
 }
 
 /// Sends one non-streaming chat-completions request and returns only the
@@ -129,8 +233,10 @@ fn request_chat(
     api_key: &str,
     model: &str,
     prompt: &str,
+    thinking: bool,
     deadline: Duration,
     cancelled: &AtomicBool,
+    dashscope: bool,
 ) -> Result<String> {
     if cancelled.load(Ordering::Acquire) {
         return Err(eyre!("Cleanup was cancelled"));
@@ -138,16 +244,33 @@ fn request_chat(
     if deadline.is_zero() {
         return Err(eyre!("Cleanup exceeded its deadline"));
     }
-    let request = ChatRequest {
-        model,
-        messages: [ChatMessage {
-            role: "user",
-            content: prompt,
-        }],
-        stream: false,
-        temperature: 0.0,
+    let (content, cache_key) = chat_content(prompt);
+    let session_id = prompt_session_id(model, cache_key);
+    let body = if dashscope {
+        serde_json::to_vec(&serde_json::json!({
+            "model": model,
+            "messages": [{
+                "role": "user",
+                "content": prompt,
+            }],
+            "stream": false,
+            "temperature": 0.0,
+            "enable_thinking": thinking,
+        }))?
+    } else {
+        let request = ChatRequest {
+            model,
+            session_id: &session_id,
+            messages: [ChatMessage {
+                role: "user",
+                content,
+            }],
+            stream: false,
+            temperature: 0.0,
+            reasoning: ReasoningControl { enabled: thinking },
+        };
+        serde_json::to_vec(&request)?
     };
-    let body = serde_json::to_vec(&request)?;
     let configure = move |config: crate::net::Config| {
         config
             .max_redirects(0)
@@ -160,13 +283,18 @@ fn request_chat(
         crate::net::loopback_agent(configure)
     };
     let authorization = format!("Bearer {}", api_key.trim());
-    let response = agent
+    let request = agent
         .post(endpoint)
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .header("User-Agent", &format!("hex/{}", crate::VERSION))
-        .header("Authorization", &authorization)
-        .send(&body);
+        .header("Authorization", &authorization);
+    let request = if dashscope {
+        request
+    } else {
+        request.header("X-OpenRouter-Cache", "true")
+    };
+    let response = request.send(&body);
     let mut response = response.map_err(|error| {
         eyre!(
             "Cleanup request failed: {}",
@@ -177,6 +305,11 @@ fn request_chat(
         return Err(eyre!("Cleanup was cancelled"));
     }
     let status = response.status().as_u16();
+    let response_cache = response
+        .headers()
+        .get("x-openrouter-cache-status")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_ascii_uppercase);
     let bytes = response
         .body_mut()
         .with_config()
@@ -197,12 +330,79 @@ fn request_chat(
             provider_error(&bytes, api_key)
         ));
     }
-    parse_completion(&bytes, api_key)
+    let completion = parse_completion(&bytes, api_key)?;
+    log_cache_usage(model, response_cache.as_deref(), completion.usage.as_ref());
+    Ok(completion.text)
+}
+
+/// Splits the cleanup prompt into cacheable and per-dictation text blocks.
+/// Concatenating the returned blocks reproduces `prompt` byte for byte. When
+/// the expected context boundary is absent, the whole prompt stays uncached.
+fn chat_content(prompt: &str) -> (Vec<ChatContentPart<'_>>, &str) {
+    if let Some(boundary) = prompt.find(PROMPT_CACHE_BOUNDARY) {
+        let (stable, dynamic) = prompt.split_at(boundary);
+        if !stable.is_empty() && !dynamic.is_empty() {
+            return (
+                vec![
+                    ChatContentPart {
+                        kind: "text",
+                        text: stable,
+                        cache_control: Some(CacheControl { kind: "ephemeral" }),
+                    },
+                    ChatContentPart {
+                        kind: "text",
+                        text: dynamic,
+                        cache_control: None,
+                    },
+                ],
+                stable,
+            );
+        }
+    }
+    (
+        vec![ChatContentPart {
+            kind: "text",
+            text: prompt,
+            cache_control: None,
+        }],
+        prompt,
+    )
+}
+
+/// A stable, privacy-safe sticky-routing key for one model and reusable
+/// cleanup prefix. Keeping the key stable across different transcripts lets
+/// OpenRouter keep those requests on the provider holding the warm prefix.
+fn prompt_session_id(model: &str, cache_key: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(model.trim().as_bytes());
+    hasher.update([0]);
+    hasher.update(cache_key.as_bytes());
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{SESSION_ID_PREFIX}{}", &digest[..24])
+}
+
+fn log_cache_usage(model: &str, response_cache: Option<&str>, usage: Option<&CacheUsage>) {
+    let response_cache = response_cache.unwrap_or("untracked");
+    match usage {
+        Some(usage) => tracing::info!(
+            model,
+            response_cache,
+            prompt_tokens = usage.prompt_tokens,
+            cached_prompt_tokens = usage.cached_tokens,
+            cache_write_tokens = usage.cache_write_tokens,
+            "cleanup cache usage"
+        ),
+        None => tracing::info!(model, response_cache, "cleanup cache usage"),
+    }
 }
 
 /// The assistant text from a Chat Completions reply: `choices[0].message.content`
 /// as a string or as an array of text parts. Errors never echo the API key.
-fn parse_completion(body: &[u8], api_key: &str) -> Result<String> {
+fn parse_completion(body: &[u8], api_key: &str) -> Result<ChatCompletion> {
     let value: Value = serde_json::from_slice(body)
         .map_err(|_| eyre!("Cleanup provider returned a response that is not JSON"))?;
     if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
@@ -234,7 +434,27 @@ fn parse_completion(body: &[u8], api_key: &str) -> Result<String> {
             "Cleanup provider returned no text (finish reason: {reason})"
         ));
     }
-    Ok(trimmed.to_owned())
+    let usage = value
+        .get("usage")
+        .filter(|usage| usage.is_object())
+        .map(|usage| CacheUsage {
+            prompt_tokens: usage
+                .get("prompt_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            cached_tokens: usage
+                .pointer("/prompt_tokens_details/cached_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            cache_write_tokens: usage
+                .pointer("/prompt_tokens_details/cache_write_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        });
+    Ok(ChatCompletion {
+        text: trimmed.to_owned(),
+        usage,
+    })
 }
 
 /// A short, single-line message from a provider error body, with any copy of
@@ -288,6 +508,13 @@ mod tests {
     use std::net::TcpListener;
     use std::thread::{self, JoinHandle};
     use std::time::Instant;
+
+    fn request_json(request: &str) -> Value {
+        let (_, body) = request
+            .split_once("\r\n\r\n")
+            .expect("captured request has a header/body boundary");
+        serde_json::from_str(body).expect("captured cleanup request body is JSON")
+    }
 
     fn mock_server(
         status: &'static str,
@@ -354,16 +581,32 @@ mod tests {
     fn completion_accepts_text_and_text_parts_and_refuses_empty() {
         let body = br#"{"choices":[{"message":{"content":"  Cleaned text.  "}}]}"#;
         assert_eq!(
-            parse_completion(body, "sk-secret").unwrap(),
+            parse_completion(body, "sk-secret").unwrap().text,
             "Cleaned text."
         );
         let parts = br#"{"choices":[{"message":{"content":[{"type":"text","text":"A"},{"type":"text","text":"B"}]}}]}"#;
-        assert_eq!(parse_completion(parts, "sk-secret").unwrap(), "AB");
+        assert_eq!(parse_completion(parts, "sk-secret").unwrap().text, "AB");
         let empty = br#"{"choices":[{"message":{"content":""},"finish_reason":"stop"}]}"#;
         let error = parse_completion(empty, "sk-secret")
             .unwrap_err()
             .to_string();
         assert!(error.contains("no text"), "{error}");
+    }
+
+    #[test]
+    fn completion_reports_provider_cache_usage() {
+        let body = br#"{"choices":[{"message":{"content":"Cached."}}],"usage":{"prompt_tokens":10339,"prompt_tokens_details":{"cached_tokens":10318,"cache_write_tokens":17}}}"#;
+        let completion = parse_completion(body, "sk-secret").unwrap();
+        assert_eq!(
+            completion.usage,
+            Some(CacheUsage {
+                prompt_tokens: 10339,
+                cached_tokens: 10318,
+                cache_write_tokens: 17,
+            })
+        );
+        let no_usage = br#"{"choices":[{"message":{"content":"No usage."}}]}"#;
+        assert_eq!(parse_completion(no_usage, "sk-secret").unwrap().usage, None);
     }
 
     #[test]
@@ -391,8 +634,10 @@ mod tests {
             "sk-test-secret",
             "qwen/qwen3.8-flash",
             "Rewrite this.",
+            false,
             Duration::from_secs(5),
             &AtomicBool::new(false),
+            false,
         )
         .unwrap();
         assert_eq!(text, "Hello from Qwen.");
@@ -410,12 +655,134 @@ mod tests {
             request.contains(r#""model":"qwen/qwen3.8-flash""#),
             "{request}"
         );
-        assert!(
-            request.contains(r#""content":"Rewrite this.""#),
-            "{request}"
+        assert!(lower.contains("x-openrouter-cache: true"), "{request}");
+        let body = request_json(&request);
+        let session_id = body["session_id"].as_str().unwrap();
+        assert!(session_id.starts_with(SESSION_ID_PREFIX), "{session_id}");
+        assert!(session_id.len() <= 256, "{session_id}");
+        assert_eq!(
+            body["messages"][0]["content"],
+            serde_json::json!([{"type":"text","text":"Rewrite this."}])
         );
+        assert!(!request.contains("cache_control"), "{request}");
         assert!(request.contains(r#""stream":false"#), "{request}");
         assert!(request.contains(r#""temperature":0.0"#), "{request}");
+        assert!(
+            request.contains(r#""reasoning":{"enabled":false}"#),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn prompt_cache_marks_only_the_stable_prefix_and_preserves_text() {
+        let stable = "Protocol text.\n\nProfile instructions:\nKeep the speaker's spelling.\n\nVocabulary (spell these exactly): Rune";
+        let dynamic = "\n\nForeground application: Slack\nBrowser host: none\n\nRaw transcript:\n<transcript>\nclean this up\n</transcript>";
+        let prompt = format!("{stable}{dynamic}");
+        let (endpoint, server) = mock_server(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"Cleaned prompt."}}]}"#,
+            Duration::ZERO,
+        );
+        let text = request_chat(
+            &endpoint,
+            "sk-test-secret",
+            "tencent/hy4.1-flash",
+            &prompt,
+            false,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+            false,
+        )
+        .unwrap();
+        assert_eq!(text, "Cleaned prompt.");
+
+        let request = server.join().unwrap();
+        let body = request_json(&request);
+        let content = body["messages"][0]["content"]
+            .as_array()
+            .expect("cleanup prompt uses content parts");
+        assert_eq!(content.len(), 2, "{body}");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], stable);
+        assert_eq!(
+            content[0]["cache_control"],
+            serde_json::json!({"type":"ephemeral"})
+        );
+        assert_eq!(content[1]["type"], "text");
+        assert_eq!(content[1]["text"], dynamic);
+        assert!(content[1].get("cache_control").is_none(), "{body}");
+        let joined = format!(
+            "{}{}",
+            content[0]["text"].as_str().unwrap(),
+            content[1]["text"].as_str().unwrap()
+        );
+        assert_eq!(joined, prompt);
+        assert_eq!(
+            body["session_id"].as_str().unwrap(),
+            prompt_session_id("tencent/hy4.1-flash", stable)
+        );
+        assert!(!body["session_id"].as_str().unwrap().contains("Slack"));
+    }
+
+    #[test]
+    fn dynamic_context_reuses_the_same_sticky_cache_session() {
+        let stable = "Protocol.\n\nProfile instructions:\nUse punctuation.\n\nVocabulary: Rune";
+        let first = format!(
+            "{stable}\n\nForeground application: Slack\nBrowser host: none\n\nRaw transcript:\nfirst sentence"
+        );
+        let second = format!(
+            "{stable}\n\nForeground application: Brave\nBrowser host: example.com\n\nRaw transcript:\nsecond sentence"
+        );
+        let (first_parts, first_key) = chat_content(&first);
+        let (second_parts, second_key) = chat_content(&second);
+        assert_eq!(first_key, stable);
+        assert_eq!(second_key, stable);
+        assert_eq!(first_parts.len(), 2);
+        assert_eq!(second_parts.len(), 2);
+        assert_eq!(first_parts[0].text, stable);
+        assert_eq!(second_parts[0].text, stable);
+        assert_eq!(
+            prompt_session_id("tencent/hy4.1-flash", first_key),
+            prompt_session_id("tencent/hy4.1-flash", second_key)
+        );
+        assert_ne!(
+            prompt_session_id("tencent/hy4.1-flash", first_key),
+            prompt_session_id("qwen/qwen3.8-flash", second_key)
+        );
+        let changed = format!(
+            "Protocol.\n\nProfile instructions:\nUse British spelling.{PROMPT_CACHE_BOUNDARY}Slack"
+        );
+        let (_, changed_key) = chat_content(&changed);
+        assert_ne!(
+            prompt_session_id("tencent/hy4.1-flash", first_key),
+            prompt_session_id("tencent/hy4.1-flash", changed_key)
+        );
+    }
+
+    #[test]
+    fn thinking_can_be_enabled_for_a_direct_cleanup_model() {
+        let (endpoint, server) = mock_server(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"Thinking cleaned text."}}]}"#,
+            Duration::ZERO,
+        );
+        let text = request_chat(
+            &endpoint,
+            "sk-test-secret",
+            "tencent/hy4.1-flash",
+            "Rewrite this.",
+            true,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+            false,
+        )
+        .unwrap();
+        assert_eq!(text, "Thinking cleaned text.");
+        let request = server.join().unwrap();
+        assert!(
+            request.contains(r#""reasoning":{"enabled":true}"#),
+            "{request}"
+        );
     }
 
     #[test]
@@ -430,8 +797,10 @@ mod tests {
             "sk-test-secret",
             "qwen/qwen3.8-flash",
             "Rewrite this.",
+            false,
             Duration::from_secs(5),
             &AtomicBool::new(false),
+            false,
         )
         .unwrap_err()
         .to_string();
@@ -459,8 +828,10 @@ mod tests {
             "sk",
             "model",
             "prompt",
+            false,
             Duration::from_secs(5),
             &cancelled,
+            false,
         )
         .unwrap_err()
         .to_string();
@@ -470,8 +841,10 @@ mod tests {
             "sk",
             "model",
             "prompt",
+            false,
             Duration::ZERO,
             &AtomicBool::new(false),
+            false,
         )
         .unwrap_err()
         .to_string();
@@ -507,8 +880,10 @@ mod tests {
             "sk-test-secret",
             "qwen/qwen3.8-flash",
             "Rewrite this.",
+            false,
             Duration::from_millis(120),
             &AtomicBool::new(false),
+            false,
         )
         .unwrap_err()
         .to_string();

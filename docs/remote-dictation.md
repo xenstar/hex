@@ -133,16 +133,37 @@ A manual **Custom provider** mode covers custom endpoints. Both `http://` and
 connect timeout stays 15 seconds, and the exchange itself has no Hex-imposed
 deadline (responses are capped at 64 MiB).
 
-Eight protocols are supported:
+Nine protocols are supported:
 
 - **Chat:** `openai-chat` (default), `openai-responses`, `google-gemini`.
 - **ASR:** `openai-transcriptions`, `google-transcriptions`, `deepgram`,
-  `elevenlabs`, `assemblyai`.
+  `elevenlabs`, `assemblyai`, `dashscope-asr`.
 
 Default base URLs: OpenAI protocols use `https://api.openai.com/v1`; Gemini
 protocols use `https://generativelanguage.googleapis.com/v1beta`; Deepgram
 `https://api.deepgram.com`; ElevenLabs `https://api.elevenlabs.io`; AssemblyAI
-`https://api.assemblyai.com`.
+`https://api.assemblyai.com`; Bailian / DashScope China
+`https://dashscope.aliyuncs.com`.
+
+OpenRouter speech uses the OpenAI transcriptions protocol. MAI-Transcribe 2.5
+and Voxtral send `language` plus repeated `keyterms[]` from the saved
+dictation language and Vocabulary. Models that do not advertise keyterms keep
+the Whisper-style `prompt` instead, because OpenRouter rejects unsupported
+keyterms.
+
+### Friend setup: Bailian / DashScope China
+
+Pick **Bailian / DashScope** on the Custom API tab and paste one Bailian API
+key. Hex fills the China base URL and the default Qwen streaming model
+`qwen-audio-3.1-asr-flash-streaming`, turns on Remote dictation for hotkey
+dictation, and uses the same key for cleanup with `qwen3.8-flash` and thinking
+off. Speech goes to `wss://dashscope.aliyuncs.com/api-ws/v1/inference`. The
+settings keep the `https://` base URL; Hex converts it to that WebSocket.
+
+If the Bailian console shows a workspace API Host such as
+`llm-xxx.cn-beijing.maas.aliyuncs.com`, paste that host, the workspace ID, or
+`https://llm-xxx.cn-beijing.maas.aliyuncs.com` into **Advanced › base URL**.
+Hex then uses that workspace for both Qwen WSS speech and cleanup.
 
 Card 1 shows the provider/model picker (or model ID field for the manual
 Custom provider) and collapsible **Advanced**: `base_url` (trimmed; blank
@@ -337,6 +358,7 @@ with it:
 
 Hex sends the recorded WAV to
 `https://openrouter.ai/api/v1/audio/transcriptions` as multipart form data,
-with the model ID and bearer token. The same saved `openrouter` key is used by
+with the model ID, bearer token, saved dictation language, and Vocabulary
+`keyterms[]` for MAI-Transcribe 2.5. The same saved `openrouter` key is used by
 the fork's direct cleanup and rewrite feature; see
 [`byok-cleanup.md`](byok-cleanup.md).

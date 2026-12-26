@@ -358,6 +358,7 @@ pub(super) const KEYS: &[Key] = &[
             "deepgram",
             "elevenlabs",
             "assemblyai",
+            "dashscope-asr",
         ]),
         "The Custom API protocol used by remote dictation (with labs.remote_dictation)",
     ),

@@ -79,6 +79,11 @@ pub struct DictationPostProcessing {
     /// `qwen/qwen3.8-flash`. Empty cannot rewrite through the provider.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cleanup_model: String,
+    /// Let the direct cleanup model use its thinking/reasoning mode. Off by
+    /// default: reasoning models can otherwise spend most of a dictation's
+    /// cleanup deadline thinking before returning any text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleanup_thinking: bool,
 }
 
 fn is_zero(words: &u32) -> bool {
@@ -96,6 +101,7 @@ impl Default for DictationPostProcessing {
             skip_under_words: 0,
             cleanup_byok: false,
             cleanup_model: String::new(),
+            cleanup_thinking: false,
         }
     }
 }
@@ -165,21 +171,25 @@ mod tests {
         .unwrap();
         assert!(!old.post_processing.cleanup_byok);
         assert!(old.post_processing.cleanup_model.is_empty());
+        assert!(!old.post_processing.cleanup_thinking);
 
         let mode: DictationMode = serde_json::from_str(
-            r#"{"name":"Notes","post_processing":{"enabled":true,"cleanup_byok":true,"cleanup_model":"qwen/qwen3.8-flash"}}"#,
+            r#"{"name":"Notes","post_processing":{"enabled":true,"cleanup_byok":true,"cleanup_model":"qwen/qwen3.8-flash","cleanup_thinking":true}}"#,
         )
         .unwrap();
         assert!(mode.post_processing.cleanup_byok);
         assert_eq!(mode.post_processing.cleanup_model, "qwen/qwen3.8-flash");
+        assert!(mode.post_processing.cleanup_thinking);
         let saved = serde_json::to_value(&mode).unwrap();
         assert_eq!(saved["post_processing"]["cleanup_byok"], true);
         assert_eq!(
             saved["post_processing"]["cleanup_model"],
             "qwen/qwen3.8-flash"
         );
+        assert_eq!(saved["post_processing"]["cleanup_thinking"], true);
         let off = serde_json::to_value(DictationMode::default()).unwrap();
         assert!(off["post_processing"].get("cleanup_byok").is_none());
         assert!(off["post_processing"].get("cleanup_model").is_none());
+        assert!(off["post_processing"].get("cleanup_thinking").is_none());
     }
 }
